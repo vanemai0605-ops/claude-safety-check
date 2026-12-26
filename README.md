@@ -1,6 +1,6 @@
 # Claude 安心检查
 
-Windows 版 · v1.2.0 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [七类检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
+Windows 版 · v1.3.0 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [七类检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
 
 把 Claude 网页版的 **专用 Firefox 入口** 与 **七灯悬浮窗** 装在同一台电脑上。日常复查默认离线。公网出口查询、真实断线测试和防火墙变更均按需单独开启。项目由社区维护，无法预测账号处理结果。
 
@@ -41,11 +41,20 @@ Set-Location -LiteralPath (Join-Path $root 'skills\claude-safety-check')
 .\scripts\Open-ClaudeSafe.ps1 -DesktopEntry -CheckOnly
 ```
 
-## 可选的公网出口检查
+## 新增检查在哪里
 
-进入「网络链路 → 公网出口」，选择预期地区（默认美国 US），点「检查一次」。选「仅显示」可查看出口地区，不判定通过。需要持续复查时，同时勾选「本次运行自动检查」和顶部的「每 60 秒自动复查」。出口自动检查默认关闭，重启安心灯后需重新开启。
+悬浮窗仍保留七个灯。点灯进入详情，查看新增的 12 项检查和多站点出口对比。
 
-专用配置、DigiLink、网络环境和 Firefox 防火墙均核验通过后，工具才会经本机代理向 Cloudflare 发出 HTTPS 请求。对方可见出口 IP，工具不显示或保存完整 IP。地区匹配只适用于这次请求，Claude 网页、DNS 和 WebRTC 仍要单独核实。详见[命令行用法与结果时效](claude-safety-check/references/check-model.md#公网出口检查)。
+- **设备环境**查看上次校时记录。在「系统时区」下点「用当前语言和时区作预设」可保存比较标准，不会更改 Windows 设置。
+- **浏览器隔离和隐私权限**查看 Firefox 当前版本的保护、扩展代理权限、已保存的站点定位许可和 WebRTC 运行结果。离线复查可能短暂启动隐藏的临时 Firefox，仅使用本机回环测试。运行测试需 Codex 配套的 Python 3.10 或以上版本。
+- **网络链路**查看 Windows 防火墙状态。打开「公网出口」，核对预期地区（默认美国 US），或选择「仅显示」。联网检查有两种，默认均关闭。
+
+| 操作 | 查询内容 |
+| --- | --- |
+| Cloudflare 检查一次 | 经 DigiLink 查询代理上游和出口地区，比较地址变化 |
+| Firefox 深度检测 | 包含 Cloudflare 查询，另用临时 Firefox 访问 IP.SB 和 bash.ws，比较多站点、IPv4、IPv6 出口并观察 DNS 解析器 |
+
+第三方可见测试出口 IP，bash.ws 还可见解析器地址。需要定时联网时，开启对应的「本次运行」选项并保留顶部「每 60 秒自动复查」。两项同时开启时合并检测，重启后均关闭。结果最多有效 3 分钟。工具不保存明文 IP，也无法据此判断已登录 Claude 标签页的实际线路。详见[操作和证据范围](claude-safety-check/references/check-model.md#公网出口检查)。
 
 ## 日常复查与断线测试
 

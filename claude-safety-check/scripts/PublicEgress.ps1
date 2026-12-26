@@ -6,7 +6,7 @@ function Test-ClaudeRegionCode([string]$Code){
 }
 
 function ConvertFrom-ClaudeEgressTrace {
-    param([string]$Text,[string]$ExpectedCountry)
+    param([string]$Text,[string]$ExpectedCountry,[hashtable]$Observation)
     $result=[pscustomobject]@{Status='unknown';Country='';Family=''}
     if(-not $Text -or $Text.Length -gt 8192 -or $Text -match '[^\x20-\x7e\r\n]'){return $result}
     $fields=@{}
@@ -36,6 +36,12 @@ function ConvertFrom-ClaudeEgressTrace {
         $result.Family='IPv6'
     }
     $result.Country=$fields.loc
+    if($null -ne $Observation){
+        $digest=[Security.Cryptography.SHA256]::Create()
+        try{$Observation.fingerprint=([BitConverter]::ToString($digest.ComputeHash($b))).Replace('-','').ToLowerInvariant()}finally{$digest.Dispose()}
+        $Observation.country=$result.Country
+        $Observation.family=if($b.Length -eq 4){4}else{6}
+    }
     if(Test-ClaudeRegionCode $ExpectedCountry){
         $result.Status=if($result.Country -ceq $ExpectedCountry){'pass'}else{'review'}
     }
@@ -80,7 +86,7 @@ function Read-ClaudeEgressTrace {
 }
 
 function Invoke-ClaudePublicEgress {
-    param($Report,[string]$ExpectedCountry)
+    param($Report,[string]$ExpectedCountry,[hashtable]$Observation)
     $row=@($Report.checks|Where-Object id -eq 'public-egress')
     if($row.Count -ne 1){throw 'Missing public-egress item'}
     $item=$row[0]
@@ -106,11 +112,13 @@ function Invoke-ClaudePublicEgress {
         if(-not $held){$item.summary='断线实测或出口查询正在运行，本轮跳过。';return}
         if(-not (Test-ClaudeEgressListener -Port $Report.proxyPort -OwnerId $Report.listenerPid)){return}
         $item.summary='未能通过 DigiLink 取得有效结果。请检查连接后重试。'
-        $value=ConvertFrom-ClaudeEgressTrace -Text (Read-ClaudeEgressTrace -Port $Report.proxyPort) -ExpectedCountry $ExpectedCountry
+        $reading=@{}
+        $value=ConvertFrom-ClaudeEgressTrace -Text (Read-ClaudeEgressTrace -Port $Report.proxyPort) -ExpectedCountry $ExpectedCountry -Observation $reading
         if(-not (Test-ClaudeEgressListener -Port $Report.proxyPort -OwnerId $Report.listenerPid)){
             $item.summary='查询期间代理监听发生变化，结果已作废。';return
         }
         if(-not $value.Country){return}
+        if($null -ne $Observation){$Observation.cloudflare=$reading}
         $where=[Globalization.RegionInfo]::new($value.Country).DisplayName
         $item.summary=switch($value.Status){
             'pass' {"出口地区匹配 · $where ($($value.Country)) · $($value.Family)"}

@@ -4,6 +4,7 @@ param(
     [string]$ConfigPath,
     [switch]$Json,
     [switch]$CheckEgress,
+    [switch]$CheckBrowserNetwork,
     [ValidatePattern('^[A-Za-z]{2}$')][string]$ExpectedCountry
 )
 $ErrorActionPreference='Stop'
@@ -12,6 +13,11 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'Collector.Common.ps1')
 . (Join-Path $PSScriptRoot 'ClaudeSafetyState.ps1')
 . (Join-Path $PSScriptRoot 'DisconnectEvidence.ps1')
+. (Join-Path $PSScriptRoot 'DevicePreset.ps1')
+. (Join-Path $PSScriptRoot 'EnvironmentAudit.ps1')
+. (Join-Path $PSScriptRoot 'FirefoxAudit.ps1')
+. (Join-Path $PSScriptRoot 'PublicEgress.ps1')
+. (Join-Path $PSScriptRoot 'BrowserNetwork.ps1')
 
 function Add-Check {
     param([string]$Id,[string]$Category,[string]$Title,[string]$Status,[string]$Summary,[object[]]$Evidence,[string]$Remediation,[bool]$Automated=$true,[bool]$Blocking=$false)
@@ -57,18 +63,30 @@ $script:Checks = [System.Collections.Generic.List[object]]::new()
 
 Add-Check 'account-review' '账号与付款' '账号资料与付款真实性' 'unknown' '本机检查不会读取账号、付款或账单资料。' @('需人工核对；不要把敏感付款资料写入报告') '确认资料真实且付款方式受官方支持。' $false
 
-$tz=(Get-TimeZone).Id
-$expectedTz=$Config.expected.timeZoneId
+$presetError=$false
+$expectedDevice=$Config.expected
+if(-not $ConfigPath){try{$expectedDevice=Read-ClaudeDevicePreset}catch{$presetError=$true}}
+$device=Get-ClaudeDeviceSettings
+$tz=$device.TimeZoneId
+$expectedTz=$expectedDevice.timeZoneId
 $tzStatus=if($expectedTz){if($tz -eq $expectedTz){'pass'}else{'risk'}}else{'info'}
 $tzSummary=if($expectedTz){"当前 $tz；期望 $expectedTz"}else{"当前 $tz；未配置期望值"}
+if($presetError){$tzStatus='unknown';$tzSummary='无法读取本机预设，请重新核对。'}
 Add-Check 'timezone' '设备环境' '系统时区' $tzStatus $tzSummary @("TimeZoneId=$tz") '在配置文件中填写期望时区；不一致时先确认实际所在地和工作需求。'
 
 $culture=[System.Globalization.CultureInfo]::CurrentCulture.Name
-$uiCulture=[System.Globalization.CultureInfo]::CurrentUICulture.Name
-$langList=@($culture,$uiCulture | Select-Object -Unique)
-$expectedLang=@($Config.expected.languages | Where-Object {$_})
+$uiCulture=$device.Display
+$langList=$device.Languages
+$expectedLang=@($expectedDevice.languages | Where-Object {$_})
 $langStatus=if($expectedLang.Count -gt 0){if(@($langList | Where-Object {$_ -notin $expectedLang}).Count -eq 0){'pass'}else{'review'}}else{'info'}
-Add-Check 'language' '设备环境' '系统与界面语言' $langStatus "当前语言：$($langList -join ', ')" @($langList | ForEach-Object {"Language=$_"}) '核对系统语言、浏览器语言和键盘布局是否仍符合你的实际使用环境。'
+if(-not $ConfigPath -and $expectedLang.Count -and $expectedLang.Count -ne $langList.Count){$langStatus='review'}
+$langSummary="Windows 显示语言 $uiCulture · 区域格式 $($device.Format)"
+if(-not $expectedLang.Count){$langSummary+=' · 未设预期值'}
+if($presetError){$langStatus='unknown';$langSummary='无法读取本机预设，请重新核对。'}
+if(-not $langList.Count){$langStatus='unknown';$langSummary='无法核对当前用户的 Windows 显示语言和区域格式。'}
+Add-Check 'language' '设备环境' '系统与界面语言' $langStatus $langSummary @($langList | ForEach-Object {"Language=$_"}) '核对系统语言、浏览器语言和键盘布局是否仍符合你的实际使用环境。'
+$clock=Get-ClaudeClockState
+Add-Check 'clock-sync' '设备环境' 'Windows 时间同步' $clock.Status $clock.Summary $clock.Evidence '若长时间没有成功记录，可在 Windows 日期和时间中核对同步状态。'
 
 $keyboardEvidence=@()
 try{
@@ -118,6 +136,11 @@ Add-Check 'firefox-session' '浏览器隔离' '专用窗口' $sessionStatus $ses
 $webrtcStatus=if(-not $guard.Readable){'unknown'}elseif($guard.WebRtcIssues.Count){'review'}else{'pass'}
 $webrtcSummary=if($webrtcStatus -eq 'pass'){'ClaudeSafe 配置要求关闭网页 WebRTC 连接。'}else{'无法确认 ClaudeSafe 禁用了 WebRTC，或两份设置有冲突。'}
 Add-Check 'webrtc' '浏览器隔离' 'Firefox WebRTC 配置' $webrtcStatus $webrtcSummary $guard.WebRtcIssues '用专用火狐打开随附的 assets/firefox/check.html，在当前窗口检查网页能否使用 WebRTC。'
+$auditPath=if($profileValid){$claudeSafePath}else{''}
+$localAudit=Get-ClaudeFirefoxLocalAudit -ProfilePath $auditPath
+Add-Check 'proxy-extensions' '浏览器隔离' '扩展代理权限' $localAudit.Extensions.Status $localAudit.Extensions.Summary $localAudit.Extensions.Evidence '在专用 Firefox 的扩展管理中核对代理权限，声明权限不代表已使用。'
+Add-Check 'site-location' '定位权限' '网站定位授权' $localAudit.Location.Status $localAudit.Location.Summary $localAudit.Location.Evidence '只统计已保存的允许记录。请在 Firefox 设置中核对位置权限及临时授权。'
+Add-Check 'webrtc-runtime' '浏览器隔离' 'WebRTC 运行检测' 'unknown' '尚未取得运行结果。' @() '只检测临时专用窗口中的网页接口，不测试真实 UDP 出口。'
 
 $proxyPort=$guard.Port
 $proxyGuardConfigured=$guard.Readable -and -not $guard.ProxyIssues.Count
@@ -185,6 +208,10 @@ try{
 $ipStatus=if($ipEvidence.Count){'info'}else{'unknown'}
 Add-Check 'ip-stack' '网络链路' 'IPv4 / IPv6 接口' $ipStatus '只列本机接口与协议，不显示 IP。' $ipEvidence '这里只检查本机，公网出口需要单独验证。'
 Add-Check 'public-egress' '网络链路' '公网出口' 'unknown' '尚未查询公网出口。可以检查一次，也可单独开启自动检查。' @() '如选择人工核对，请在专用 Firefox 中检查实际出口，切换节点或模式后撤销旧确认。' $false
+foreach($id in $script:networkLabels.Keys){
+    $tip=if($id -in 'proxy-upstream','ip-change'){'从公网出口卡片选择检查一次或 Firefox 深度检测。'}else{'从公网出口卡片选择 Firefox 深度检测。'}
+    Add-Check $id '网络链路' $script:networkLabels[$id] 'unknown' '本轮未进行此项联网检测。' @() $tip
+}
 
 $routeRows=@();$routeEvidence=@();$networks=@()
 try{
@@ -243,6 +270,8 @@ try{
     }
 }catch{$firewallStatus='unknown';$blockStatus='unknown';$firewallSummary='核对防火墙时出错，无法验证。'}
 Add-Check 'firewall-coverage' '网络链路' '程序防火墙配置' $firewallStatus $firewallSummary $firewallEvidence '规则按程序路径生效，共用程序的所有窗口都受影响。更新前确认旧版助手程序是否仍需保护。' $true $required
+$winFirewall=Get-ClaudeFirewallState
+Add-Check 'windows-firewall' '网络链路' 'Windows 防火墙开关' $winFirewall.Status $winFirewall.Summary $winFirewall.Evidence '核对 Windows 防火墙服务和三类网络的有效策略。' $true $true
 Add-Check 'firewall-5157' '网络链路' '拦截事件 5157' $blockStatus $blockSummary $blockEvidence '拦截记录只证明对应的连接被阻止，无记录也可能是程序没有尝试直连。'
 Add-Check 'kill-switch' '网络链路' '断线保护实测' 'unknown' '没有与当前环境匹配的有效实测记录。日常复查不会断开网络。' @() '保存工作并关闭 Claude，单独运行断线测试，确认普通网页在断开后不可访问、恢复后可访问。' $false
 
@@ -262,6 +291,8 @@ foreach($item in @(
     $summary=if($status -eq 'pass'){"专用配置中的$($item.Details)符合预期。"}else{"未确认$($item.Details)，或保存值存在冲突。"}
     Add-Check $item.Id '定位权限' $item.Title $status $summary $item.Issues '只核对保存的默认设置。已有站点授权及实际使用情况请在专用窗口内核对。' $true $true
 }
+$updated=Get-ClaudeUpdateProtection -FirefoxPath $shortcutExe -Checks $script:Checks
+Add-Check 'firefox-update' '浏览器隔离' 'Firefox 当前版本的保护' $updated.Status $updated.Summary $updated.Evidence '每次复查都按当前程序重验，更新后请留意路径、签名与规则覆盖。'
 $settingsPaths=@(
     (Join-Path $env:USERPROFILE '.claude\settings.json'),
     (Join-Path $env:USERPROFILE '.claude\settings.local.json'),
@@ -300,14 +331,14 @@ $parts+=@($dnsRows|ForEach-Object {"$($_.InterfaceIndex)|$($_.AddressFamily)|$($
 $parts+=@($ipRows|ForEach-Object {"$($_.InterfaceIndex)|$($_.IPAddress)"})
 $parts+=@($routeRows|ForEach-Object {"$($_.InterfaceIndex)|$($_.DestinationPrefix)|$($_.NextHop)|$($_.RouteMetric)"})
 $parts+=@($runtime.RuleNames|Sort-Object)
-$complete=[bool]($profileValid -and $shortcutValid -and $proxyStamp -and $firefoxStamp -and $userStamp -and $listenerTime -and
+$complete=[bool]($uiCulture -and $profileValid -and $shortcutValid -and $proxyStamp -and $firefoxStamp -and $userStamp -and $listenerTime -and
     $networks.Count -and $routeRows.Count -and $dnsRows.Count -and $ipRows.Count -and $dnsGuardStatus -eq 'pass' -and
     $webrtcStatus -eq 'pass' -and $connection.Status -eq 'info' -and $listenerStatus -eq 'pass' -and
     ($firewallStatus -eq 'pass' -or (-not $required -and $runtime.Status -eq 'absent')))
 $key=Get-ClaudeNetworkKey -ProfileId $profileId -Parts $parts -Complete $complete
 foreach($c in $script:Checks){
     if($c.id -in 'firefox-proxy-guard','webrtc','firefox-dns-guard'){$c.blocking=$true}
-    if($c.automated){continue}
+    if($c.automated -and $c.id -notin $script:networkLabels.Keys){continue}
     if($c.category -eq '网络链路'){
         if($key){$c.confirmationKey=Get-ClaudeContextHash @($key,$c.id)}
     }else{$c.confirmationKey=Get-ClaudeContextHash @($profileId,$c.id)}
@@ -320,12 +351,9 @@ $report=[pscustomobject][ordered]@{
     disclaimer='只涵盖列出的检查范围，不能保证账号安全或网络始终走同一路径。'
 }
 Set-ClaudeProbeFindings -Report $report
-if($CheckEgress){
-    . (Join-Path $PSScriptRoot 'PublicEgress.ps1')
-    $report.mode='proxy-egress'
-    Invoke-ClaudePublicEgress -Report $report -ExpectedCountry ([string]$ExpectedCountry).ToUpperInvariant()
-    $report.generatedAt=(Get-Date).ToString('o')
-}
+Invoke-ClaudeNetworkAudit -Report $report -Entry $entry -BrowserStamp $firefoxStamp -UserStamp $userStamp `
+    -Simple:$CheckEgress -Deep:$CheckBrowserNetwork -ExpectedCountry ([string]$ExpectedCountry).ToUpperInvariant()
+$report.generatedAt=(Get-Date).ToString('o')
 Update-ClaudeSafetyReport -Report $report
 if($OutputPath){
     $OutputPath=Resolve-ClaudeLocalPath ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath))

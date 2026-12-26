@@ -1,6 +1,6 @@
 ---
 name: claude-safety-check
-description: 检查 Windows 上的 ClaudeSafe Firefox、DigiLink 代理、DNS、WebRTC 和程序防火墙。适用于首次配置 Claude、恢复专用入口、查看七类三色安心灯、排查断线直连和更新后复核。支持按需核对公网出口地区、按程序预演防火墙、独立断线实测与回退。
+description: 检查 Windows 上的 ClaudeSafe Firefox、DigiLink、DNS、WebRTC 和防火墙。适用于首次配置 Claude、恢复专用入口、查看七类三色安心灯、排查断线直连和更新后复核。支持按需核对多站点出口、IPv4、IPv6 和 DNS 解析器，按程序预演防火墙、独立断线实测与回退。
 ---
 
 # Claude 安心检查
@@ -18,14 +18,17 @@ description: 检查 Windows 上的 ClaudeSafe Firefox、DigiLink 代理、DNS、
 
 - 常规检查保持离线。一个检查请求不包含打开网站、关闭程序、断开代理、修改系统设置或登录。需要图形界面时执行 `.\scripts\Show-ClaudeSafetyDashboard.ps1`，加 `-Full` 直接看完整界面。
 - 检查前确认目标是网页、桌面版还是 Claude Code。网页窗口在地址栏输入 `about:support` 核对配置目录。不能靠锁文件、进程名或其他浏览器的检测结果判定当前标签页。
+- 离线检查会核对防火墙、最近校时、当前 Firefox 保护、扩展代理权限和保存的站点定位授权。WebRTC 运行检查可自动启动隐藏的临时 Firefox，用本机回环测试，保留用户窗口和人工确认。不要据此断言已安装最新版本、当前时钟准确或已登录页面没有泄露。
+- 用户主动选择时可在「设备环境 → 系统时区」保存或清除本机语言和时区预设。指定 `-ConfigPath` 时停用本机预设。只比较期望值，不修改 Windows。
 - 按[检查模型](references/check-model.md)解释七类结果。明确区分自动检查、独立实测、人工确认、纯说明和不适用。灰色保留未知。网络代理、DNS、WebRTC、系统定位、网页授权分别判断。
 - 仅在用户需要保存报告时用 `-OutputPath` 并选择新的私人路径。`-Json` 供本机界面使用，含内部标识。不要分享原始日志、付款资料、账号、令牌、完整地址、对话或用户目录。区分授权能力、实际调用及传入对话的内容。
 
 ## 按需核对公网出口
 
-- 默认离线。仅在用户明确要求外部查询时使用 `.\scripts\Collect-ClaudeSafety.ps1 -CheckEgress`。先说明 Cloudflare 会收到出口 IP。用户指定预期地区时再加 `-ExpectedCountry US` 等地区代码，未指定时仅显示，不判通过。
-- 界面入口为「网络链路 → 公网出口 → 检查一次」。预期地区默认美国 US，可改选或选「仅显示」。单次授权不包含定时查询。仅在用户明确要求时同时开启「本次运行自动检查」和「每 60 秒自动复查」。出口自动检查默认关闭，重启后不保留。
-- 先核实专用配置、DigiLink、网络环境与 Firefox 防火墙。条件不足时保留未知，不改用直连。按[检查模型](references/check-model.md#公网出口检查)说明地区、IP 协议版本、时间与比较结果。结果仅适用于相同环境下最多 180 秒内的这次代理请求，不能证明 Claude 的实际路由、浏览器出口、DNS、WebRTC 或账号安全。
+- 默认离线。先核对专用配置、DigiLink、网络环境和 Firefox 防火墙。仅在用户要求联网检查时运行 `.\scripts\Collect-ClaudeSafety.ps1 -CheckEgress`。这会向 Cloudflare 发送一次代理请求，对方可见出口 IP。
+- **深度检测另行授权**。`.\scripts\Collect-ClaudeSafety.ps1 -CheckBrowserNetwork -ExpectedCountry US` 包含 Cloudflare 查询，还用临时 Firefox 查询 IP.SB 和 bash.ws。两者可见测试出口 IP，bash.ws 还可见 DNS 解析器地址。仅在用户指定预期地区时保留对应的 `-ExpectedCountry` 参数。
+- 「网络链路 → 公网出口」可选「Cloudflare 检查一次」或「Firefox 深度检测」。预期地区默认美国 US，也可选「仅显示」。两个定时开关独立，单次查询不授权定时检测。两项同时开启时合并，依赖顶部「每 60 秒自动复查」，重启后均关闭。
+- 按[检查模型](references/check-model.md#公网出口检查)说明样本、时间和对比结果。首次建立地址指纹仅作说明，变化需复核。结果最多有效 180 秒。不要推断 Claude 标签页的实际路由、运营商、DNS 泄露或账号安全。
 
 ## 首次配置与入口修复
 
