@@ -287,12 +287,99 @@ function Test-ClaudeLauncherPath([string]$Actual,[string]$Expected) {
     return $true
 }
 
+function Initialize-ClaudeShellLink {
+    if ('ClaudeSafety.UnicodeLink' -as [type]) {return}
+    # WScript.Shell can silently turn Chinese filenames into question marks.
+    # Use the wide interface, in vtable order. Never resolve, launch or save on read.
+    Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+namespace ClaudeSafety {
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    internal class ShellLink {}
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IShellLinkW {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size, IntPtr data, uint flags);
+        void GetIDList(out IntPtr id);
+        void SetIDList(IntPtr id);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string value);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string value);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string value);
+        void GetHotkey(out short value);
+        void SetHotkey(short value);
+        void GetShowCmd(out int value);
+        void SetShowCmd(int value);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size, out int index);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string value, int index);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string value, uint reserved);
+        void Resolve(IntPtr window, uint flags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string value);
+    }
+    public static class UnicodeLink {
+        public static string[] Read(string path) {
+            object obj = new ShellLink();
+            try {
+                ((IPersistFile)obj).Load(path, 0);
+                IShellLinkW link = (IShellLinkW)obj;
+                const int size = 32768;
+                StringBuilder target = new StringBuilder(size), args = new StringBuilder(size),
+                              dir = new StringBuilder(size), description = new StringBuilder(size);
+                link.GetPath(target, size, IntPtr.Zero, 0);
+                link.GetArguments(args, size);
+                link.GetWorkingDirectory(dir, size);
+                link.GetDescription(description, size);
+                if (target.Length == 0 || target.Length >= size-1 || args.Length >= size-1 || dir.Length >= size-1)
+                    throw new InvalidOperationException("Empty target or truncated shell link.");
+                return new string[] {target.ToString(), args.ToString(), dir.ToString(), description.ToString()};
+            } finally { Marshal.FinalReleaseComObject(obj); }
+        }
+        public static void Save(string path, string target, string args, string dir, string description, string icon) {
+            object obj = new ShellLink();
+            try {
+                IShellLinkW link = (IShellLinkW)obj;
+                link.SetPath(target);
+                link.SetWorkingDirectory(dir);
+                link.SetArguments(args);
+                link.SetDescription(description);
+                if (!String.IsNullOrEmpty(icon)) link.SetIconLocation(icon, 0);
+                ((IPersistFile)obj).Save(path, true);
+            } finally { Marshal.FinalReleaseComObject(obj); }
+        }
+    }
+}
+'@
+}
+
 function Get-ClaudeShortcutFields([string]$ShortcutPath) {
     $entry=Get-Item -LiteralPath $ShortcutPath -Force -ErrorAction Stop
-    if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw '无效的快捷方式。'}
-    $shell=New-Object -ComObject WScript.Shell
-    $link=$shell.CreateShortcut($ShortcutPath)
-    return [pscustomobject]@{TargetPath=$link.TargetPath;Arguments=$link.Arguments;WorkingDirectory=$link.WorkingDirectory}
+    if ($entry -isnot [IO.FileInfo] -or $entry.Extension -ne '.lnk' -or $entry.Length -lt 76 -or
+        $entry.Length -gt 1MB -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw '无效的快捷方式。'}
+    Initialize-ClaudeShellLink
+    $fields=[ClaudeSafety.UnicodeLink]::Read($entry.FullName)
+    return [pscustomobject]@{TargetPath=$fields[0];Arguments=$fields[1];WorkingDirectory=$fields[2];Description=$fields[3]}
+}
+
+function Write-ClaudeShortcutFields {
+    param([string]$ShortcutPath,[string]$TargetPath,[string]$Arguments,[string]$WorkingDirectory,[string]$Description,[string]$IconLocation)
+    if ([IO.Path]::GetExtension($ShortcutPath) -ne '.lnk' -or -not [IO.Path]::IsPathRooted($ShortcutPath) -or
+        (Test-Path -LiteralPath $ShortcutPath -ErrorAction Stop)) {throw '请指定新的快捷方式。'}
+    Initialize-ClaudeShellLink
+    $temp=Join-Path ([IO.Path]::GetDirectoryName($ShortcutPath)) ('ClaudeLink-'+[guid]::NewGuid().ToString('N')+'.lnk')
+    try {
+        [ClaudeSafety.UnicodeLink]::Save($temp,$TargetPath,$Arguments,$WorkingDirectory,$Description,$IconLocation)
+        $check=Get-ClaudeShortcutFields $temp
+        if ($check.TargetPath -ne $TargetPath -or $check.Arguments -cne $Arguments -or
+            $check.WorkingDirectory -ne $WorkingDirectory) {throw '新快捷方式的目标、参数或工作目录校验失败。'}
+        [IO.File]::Move($temp,$ShortcutPath)
+    } finally {
+        if ([IO.File]::Exists($temp)) {[IO.File]::Delete($temp)}
+    }
 }
 
 function Get-ClaudeFirefoxShortcutStatus {
@@ -305,7 +392,12 @@ function Get-ClaudeFirefoxShortcutStatus {
         FirefoxPath=''; ProfilePath=''; DigiLinkPath=''; RequireFirewall=$false
     }
     try {
-        $link=Get-ClaudeShortcutFields $ShortcutPath
+        $row.Reason='无法读取桌面快捷方式，请检查文件完整性和读取权限。'
+        try {$link=Get-ClaudeShortcutFields $ShortcutPath}
+        catch [System.Management.Automation.ItemNotFoundException] {
+            $row.Reason='桌面上未找到 Claude 安心使用 快捷方式。'
+            return [pscustomobject]$row
+        }
         $ps=Get-ClaudeWindowsPowerShell
         if ($link.TargetPath -ne $ps -or -not [IO.File]::Exists($ps)) {
             $row.Reason='桌面入口没有使用受保护的启动脚本。'

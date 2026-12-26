@@ -92,8 +92,9 @@ $profileStatus=if(-not $inventoryRead){'unknown'}elseif($profileValid){'pass'}el
 $profileSummary=if($profileStatus -eq 'pass'){'已核对专用目录与 Firefox 已登记的配置。'}else{'未确认是独立的 ClaudeSafe 目录。请勿覆盖普通 Firefox 配置。'}
 Add-Check 'firefox-profile' '浏览器隔离' 'Firefox 专用配置' $profileStatus $profileSummary @("已登记配置数 $($profiles.Count)") '核对专用配置文件夹是否独立，重新安装前请保存工作。' $true $true
 $defaultStatus=if($shortcutValid){'pass'}else{'review'}
-$defaultSummary=if($shortcutValid){'桌面入口指向已核对的启动脚本、Firefox 和专用目录。'}else{'启动入口缺失、仍为旧版直开方式或目标与预期不符。'}
-Add-Check 'default-browser' '浏览器隔离' 'Claude 专用启动入口' $defaultStatus $defaultSummary @() '用已安装 Skill 的 Install-ClaudeFirefox.ps1 -ShortcutOnly 修复入口，并核实要保护的目录。' $true $true
+$defaultSummary=if($shortcutValid){'桌面入口指向已核对的启动脚本、Firefox 和专用目录。'}else{$entry.Reason}
+$entryAdvice=if($shortcutValid){$entry.Reason}else{'请先核对入口文件和专用目录。确需重建时，用已安装 Skill 的 Install-ClaudeFirefox.ps1 -ShortcutOnly 修复。'}
+Add-Check 'default-browser' '浏览器隔离' 'Claude 专用启动入口' $defaultStatus $defaultSummary @() $entryAdvice $true $true
 
 $guard=[pscustomobject]@{Readable=$false;Port=0;ProxyIssues=@();DnsIssues=@();WebRtcIssues=@();LocationIssues=@();DeviceIssues=@()}
 $session='unknown'

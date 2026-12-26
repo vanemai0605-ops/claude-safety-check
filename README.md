@@ -1,6 +1,6 @@
 # Claude 安心检查
 
-Windows 版 · v1.1.1 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [七类检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
+Windows 版 · v1.1.2 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [七类检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
 
 把 Claude 网页版的 **专用 Firefox 入口** 与 **七灯悬浮窗** 装在同一台电脑上。日常复查只在本机进行。防火墙变更、真实断线测试和第三方 IP 检测均独立操作。项目由社区维护，无法预测账号处理结果。
 

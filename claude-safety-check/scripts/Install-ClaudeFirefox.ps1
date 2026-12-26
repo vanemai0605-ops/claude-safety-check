@@ -84,14 +84,9 @@ if ($PSCmdlet.ShouldProcess($shortcutPath,"Use the verified Firefox launcher. Re
     if (-not (Test-ClaudeFirefoxProfilePath $ProfilePath)) {throw '没有可核验的专用配置。未修改快捷方式。'}
     $staging=Join-Path ([IO.Path]::GetDirectoryName($shortcutPath)) ('ClaudeSafe-'+[guid]::NewGuid().ToString('N')+'.lnk')
     try {
-        $shell=New-Object -ComObject WScript.Shell
-        $shortcut=$shell.CreateShortcut($staging)
-        $shortcut.TargetPath=$ps
-        $shortcut.Arguments=$line
-        $shortcut.WorkingDirectory=Split-Path $launcher
-        $shortcut.IconLocation="$FirefoxPath,0"
-        $shortcut.Description='打开 ClaudeSafe 前检查火狐、DigiLink 及防火墙'
-        $shortcut.Save()
+        Write-ClaudeShortcutFields -ShortcutPath $staging -TargetPath $ps -Arguments $line `
+            -WorkingDirectory (Split-Path $launcher) -IconLocation $FirefoxPath `
+            -Description '打开 ClaudeSafe 前检查火狐、DigiLink 及防火墙'
         $verified=Get-ClaudeFirefoxShortcutStatus -ShortcutPath $staging -FirefoxPath $FirefoxPath -ProfilePath $ProfilePath
         if (-not $verified.Valid -or $verified.RequireFirewall -ne [bool]$RequireFirewall -or
             [string]$verified.DigiLinkPath -ne [string]$DigiLinkPath) {throw '新入口校验失败。旧快捷方式未改变。'}
