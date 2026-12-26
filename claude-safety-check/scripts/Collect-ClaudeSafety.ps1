@@ -2,7 +2,9 @@
 param(
     [string]$OutputPath,
     [string]$ConfigPath,
-    [switch]$Json
+    [switch]$Json,
+    [switch]$CheckEgress,
+    [ValidatePattern('^[A-Za-z]{2}$')][string]$ExpectedCountry
 )
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'FirefoxGuard.ps1')
@@ -182,7 +184,7 @@ try{
 }catch{}
 $ipStatus=if($ipEvidence.Count){'info'}else{'unknown'}
 Add-Check 'ip-stack' '网络链路' 'IPv4 / IPv6 接口' $ipStatus '只列本机接口与协议，不显示 IP。' $ipEvidence '这里只检查本机，公网出口需要单独验证。'
-Add-Check 'public-egress' '网络链路' '公网出口' 'unknown' '自动检查不会查询公网 IP，也无法确认节点切换。' @() '在专用火狐中使用可信服务单独核对出口。更换节点或模式后请立即取消旧确认。' $false
+Add-Check 'public-egress' '网络链路' '公网出口' 'unknown' '尚未查询公网出口。可以检查一次，也可单独开启自动检查。' @() '如选择人工核对，请在专用 Firefox 中检查实际出口，切换节点或模式后撤销旧确认。' $false
 
 $routeRows=@();$routeEvidence=@();$networks=@()
 try{
@@ -318,6 +320,12 @@ $report=[pscustomobject][ordered]@{
     disclaimer='只涵盖列出的检查范围，不能保证账号安全或网络始终走同一路径。'
 }
 Set-ClaudeProbeFindings -Report $report
+if($CheckEgress){
+    . (Join-Path $PSScriptRoot 'PublicEgress.ps1')
+    $report.mode='proxy-egress'
+    Invoke-ClaudePublicEgress -Report $report -ExpectedCountry ([string]$ExpectedCountry).ToUpperInvariant()
+    $report.generatedAt=(Get-Date).ToString('o')
+}
 Update-ClaudeSafetyReport -Report $report
 if($OutputPath){
     $OutputPath=Resolve-ClaudeLocalPath ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath))

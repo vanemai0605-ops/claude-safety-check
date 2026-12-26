@@ -50,6 +50,11 @@ $script:watchOwner=0
 $script:wasListening=$null
 $script:watchAlert=''
 $script:watchInvalidated=$false
+$script:egressAuto=$false
+$script:egressCountry='US'
+$script:egressSnapshot=$null
+$script:egressRequested=$false
+$script:regionOptions=$null
 $script:probePath=Join-Path $PSScriptRoot 'Test-ClaudeSafeDisconnect.ps1'
 $script:auditMessage='正在检查，请稍候…'
 $script:manualStatePath=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ClaudeSafety\Confirmations\current.json'
@@ -126,10 +131,95 @@ $testButton.IsEnabled=$false
 $summary=New-Object Windows.Controls.TextBlock; $summary.FontSize=14; $summary.Margin='0,0,0,9'; $summary.Foreground='White'; $summary.TextWrapping='Wrap'; $header.Children.Add($summary)|Out-Null
 $cards=New-Object Windows.Controls.Primitives.UniformGrid; $cards.Columns=2; $cards.Rows=4; $root.Children.Add($cards)|Out-Null
 
+function Add-EgressControls($body){
+    if(-not $script:regionOptions){
+        $regions=@{}
+        foreach($culture in [Globalization.CultureInfo]::GetCultures('SpecificCultures')){
+            try{
+                $region=[Globalization.RegionInfo]::new($culture.Name)
+                $code=$region.TwoLetterISORegionName
+                if($code -cmatch '^[A-Z]{2}$'){$regions[$code]=$region.DisplayName}
+            }catch{}
+        }
+        $script:regionOptions=@([pscustomobject]@{Code='US';Name='美国 US'},[pscustomobject]@{Code='';Name='仅显示'})
+        $script:regionOptions+=@(foreach($code in ($regions.Keys|Sort-Object)){
+            if($code -ne 'US'){[pscustomobject]@{Code=$code;Name="$code · $($regions[$code])"}}
+        })
+    }
+    $line=New-Object Windows.Controls.WrapPanel; $line.Margin='0,9,0,3'
+    $caption=New-Object Windows.Controls.TextBlock; $caption.Text='预期地区'; $caption.Foreground='White'; $caption.Margin='0,6,7,0'
+    $choice=New-Object Windows.Controls.ComboBox; $choice.Width=148; $choice.Height=30; $choice.Margin='0,0,10,4'
+    $choice.DisplayMemberPath='Name'; $choice.SelectedValuePath='Code'; $choice.ItemsSource=$script:regionOptions
+    $choice.SelectedValue=$script:egressCountry; $choice.MaxDropDownHeight=295
+    $once=New-Object Windows.Controls.Button; $once.Content='检查一次'; $once.Padding='14,4'; $once.Margin='0,0,14,4'
+    $once.Height=30; $once.Background=Get-Brush '#6256DC'; $once.Foreground='White'; $once.BorderThickness=0
+    $auto=New-Object Windows.Controls.CheckBox; $auto.Content='本次运行自动检查'; $auto.Foreground='White'
+    $auto.Margin='0,7,0,4'; $auto.IsChecked=$script:egressAuto
+    $once.IsEnabled=$choice.IsEnabled=(-not $script:auditRunning -and -not $script:testProcess)
+    if($script:auditRunning -and $script:egressRequested){$once.Content='检查中…'}
+    if($SelfTest){$script:testEgressControls=@{once=$once;auto=$auto;choice=$choice}}
+    $choice.Add_SelectionChanged({
+        param($sender,$eventArgs)
+        if($sender.SelectedIndex -lt 0 -or $script:auditRunning){return}
+        $script:egressCountry=[string]$sender.SelectedValue
+        Clear-EgressResult '预期地区已改变，请重新检查。'
+    })
+    $once.Add_Click({Run-Audit -WithEgress})
+    $auto.Add_Click({
+        param($sender,$eventArgs)
+        $script:egressAuto=($sender.IsChecked -eq $true)
+        Update-AllViews
+    })
+    foreach($control in $caption,$choice,$once,$auto){$line.Children.Add($control)|Out-Null}
+    $body.Children.Add($line)|Out-Null
+    $info=New-Object Windows.Controls.TextBlock; $info.TextWrapping='Wrap'; $info.FontSize=12
+    $info.Foreground=Get-Brush '#B6C5DA'; $info.Margin='0,0,0,3'
+    $frequency=if(-not $script:egressAuto){'自动联网已关。'}elseif($autoRefresh.IsChecked){'本次运行每 60 秒查询。'}else{'定时复查已暂停，请在主界面开启每 60 秒自动复查。'}
+    $info.Text="$frequency 经 DigiLink 查询 Cloudflare，对方可见出口 IP。本机不保存完整 IP。结果最多保留 3 分钟。"
+    $body.Children.Add($info)|Out-Null
+}
+
+function Clear-EgressResult([string]$reason){
+    $script:egressSnapshot=$null
+    if(-not $script:latestReport){return}
+    $item=$script:latestReport.checks | Where-Object id -eq 'public-egress'
+    if(-not $item){return}
+    $item.automated=$true; $item.source='egress'; $item.status='unknown'
+    $item.summary=$reason; $item.evidence=@()
+    $item.remediation='检查前核对预期地区。若切换了节点或模式，请重新查询。'
+    Sync-ClaudeSafetyConfirmations $script:latestReport $script:manualState
+    Save-CurrentConfirmations
+    Update-AllViews
+}
+
+# Reuse a single result in memory across local refreshes. A refresh never
+# renews its timestamp. Failed checks also replace previous passes.
+function Merge-EgressResult($report){
+    $item=@($report.checks|Where-Object id -eq 'public-egress')
+    if($item.Count -ne 1){throw 'Missing egress item'}
+    $item=$item[0]
+    if($report.mode -eq 'proxy-egress'){
+        if($item.automated -ne $true -or $item.source -ne 'egress'){throw 'Missing probe result'}
+        $script:egressSnapshot=@{stamp=[DateTimeOffset]$report.generatedAt;country=$script:egressCountry;item=$item}
+        return
+    }
+    $past=$script:egressSnapshot
+    if(-not $past){return}
+    $seconds=([DateTimeOffset]::UtcNow-$past.stamp).TotalSeconds
+    if($seconds -lt -5 -or $seconds -ge 180 -or $past.country -ne $script:egressCountry -or
+        $item.confirmationKey -cnotmatch '^[a-f0-9]{64}$' -or $item.confirmationKey -cne $past.item.confirmationKey -or
+        @($report.checks|Where-Object {$_.category -eq '网络链路' -and $_.status -in 'risk','review'}).Count){
+        $script:egressSnapshot=$null
+        return
+    }
+    foreach($field in 'status','automated','source','summary','evidence','remediation'){$item.$field=$past.item.$field}
+}
+
 function Add-DetailCard($panel,$check){
     $border=New-Object Windows.Controls.Border; $border.Background=Get-Brush '#1B222D'; $border.CornerRadius=8; $border.Padding=12; $border.Margin='0,0,0,9'
     $body=New-Object Windows.Controls.StackPanel; $border.Child=$body
     $label=if(-not $check.automated -and $check.status -eq 'pass'){'人工确认'}elseif($check.source -eq 'probe' -and $check.status -eq 'pass'){'断线实测'}elseif($check.blocking -and $check.status -eq 'unknown'){'关键项未验证'}else{$labels[$check.status]}
+    if($check.source -eq 'egress' -and $check.status -eq 'pass'){$label='地区匹配'}
     $heading=New-Object Windows.Controls.TextBlock; $heading.Text="$label · $($check.title)"; $heading.FontSize=16; $heading.FontWeight='SemiBold'; $heading.Foreground=Get-Brush $colors[$check.status]; $heading.TextWrapping='Wrap'; $body.Children.Add($heading)|Out-Null
     $desc=New-Object Windows.Controls.TextBlock; $desc.Text=$check.summary; $desc.TextWrapping='Wrap'; $desc.Margin='0,4,0,3'; $desc.Foreground=Get-Brush '#D7DCE3'; $body.Children.Add($desc)|Out-Null
     $evidence=@($check.evidence)
@@ -139,6 +229,7 @@ function Add-DetailCard($panel,$check){
         $ev=New-Object Windows.Controls.TextBlock; $ev.Text=($shown -join "`n"); $ev.TextWrapping='Wrap'; $ev.FontFamily='Consolas'; $ev.FontSize=11; $ev.Foreground=Get-Brush '#8FA0B5'; $body.Children.Add($ev)|Out-Null
     }
     $tip=New-Object Windows.Controls.TextBlock; $tip.Text="建议：$($check.remediation)"; $tip.TextWrapping='Wrap'; $tip.Margin='0,6,0,0'; $tip.Foreground=Get-Brush '#AEB7C4'; $body.Children.Add($tip)|Out-Null
+    if($check.id -eq 'public-egress'){Add-EgressControls $body}
     if(-not $check.automated){
         $confirm=New-Object Windows.Controls.CheckBox; $confirm.IsChecked=($check.status -eq 'pass'); $confirm.Margin='0,10,0,0'; $confirm.Foreground=Get-Brush '#D7DCE3'
         $confirmText=New-Object Windows.Controls.TextBlock; $confirmText.Text="我已人工核对并确认：$($check.remediation)"; $confirmText.TextWrapping='Wrap'; $confirm.Content=$confirmText
@@ -182,7 +273,7 @@ function Update-DetailPanel {
     }
     if(-not $script:latestReport){return}
     $items=@($script:latestReport.checks | Where-Object category -eq $script:detailCategory)
-    foreach($item in @($items | Sort-Object @{Expression={switch($_.status){'risk'{0};'review'{1};'unknown'{2};'pass'{3};'info'{4};default{5}}}})){Add-DetailCard $script:detailPanel $item}
+    foreach($item in @($items | Sort-Object @{Expression={if($_.id -eq 'public-egress'){1.5}else{switch($_.status){'risk'{0};'review'{1};'unknown'{2};'pass'{3};'info'{4};default{5}}}}})){Add-DetailCard $script:detailPanel $item}
 }
 
 function Show-CategoryDetails([string]$category){
@@ -425,6 +516,7 @@ function Update-AllViews {
 }
 
 function Reset-AuditView([string]$message){
+    $script:egressSnapshot=$null
     $script:latestReport=$null
     $script:auditMessage=$message
     # Network evidence cannot survive a gap in observations.
@@ -452,7 +544,9 @@ function Stop-AuditChild {
 }
 
 function Run-Audit {
+    param([switch]$WithEgress)
     if($script:auditRunning -or $script:shuttingDown){return}
+    $script:egressRequested=[bool]($WithEgress -and -not $script:testProcess -and -not $SelfTest)
     $script:auditRunning=$true
     $script:watchInvalidated=$false
     $refresh.IsEnabled=$false; $refresh.Content='检查中…'; $floatRefresh.IsEnabled=$false
@@ -462,6 +556,13 @@ function Run-Audit {
         $start=[Diagnostics.ProcessStartInfo]::new()
         $start.FileName=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
         $start.Arguments="-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$collector`" -Json"
+        if($script:egressRequested){
+            $start.Arguments+=' -CheckEgress'
+            if($script:egressCountry){
+                if($script:egressCountry -cnotmatch '\A[A-Z]{2}\z'){throw 'Invalid region'}
+                $start.Arguments+=" -ExpectedCountry $script:egressCountry"
+            }
+        }
         if($ConfigPath){
             $file=(Get-Item -LiteralPath $ConfigPath -Force -ErrorAction Stop)
             if($file -isnot [IO.FileInfo] -or $file.FullName -match '["\x00-\x1f]'){throw 'Invalid config path.'}
@@ -495,7 +596,8 @@ function Receive-Audit {
         $report=$script:stdout.Result | ConvertFrom-Json -ErrorAction Stop
         Stop-AuditChild
         if($script:watchInvalidated){Run-Audit;return}
-        if($report.schemaVersion -ne 3 -or -not $report.generatedAt -or $report.mode -ne 'offline-local'){throw 'Invalid collector output.'}
+        $mode=if($script:egressRequested){'proxy-egress'}else{'offline-local'}
+        if($report.schemaVersion -ne 3 -or -not $report.generatedAt -or $report.mode -ne $mode){throw 'Invalid collector output.'}
         $age=[DateTimeOffset]::UtcNow - [DateTimeOffset]$report.generatedAt
         if($age.TotalSeconds -ge 120 -or $age.TotalSeconds -lt -5){throw 'Stale report.'}
         $ids=@{}
@@ -517,6 +619,7 @@ function Receive-Audit {
         elseif($listener.status -eq 'review' -and $script:watchPort -gt 0){$script:watchAlert='代理监听异常，请检查 DigiLink。'}
         else{$script:watchAlert=''}
         if($hadAlert -ne [bool]$script:watchAlert){Set-LightLayout}
+        Merge-EgressResult $report
         Sync-ClaudeSafetyConfirmations $report $script:manualState
         $script:latestReport=$report
         Save-CurrentConfirmations
@@ -568,6 +671,7 @@ function Set-ListenerPresence([bool]$present){
     $script:wasListening=$present
     if($script:auditRunning){$script:watchInvalidated=$true}
     if(-not $present -and $script:latestReport){
+        $script:egressSnapshot=$null
         $script:watchOwner=0
         $script:watchAlert='代理监听已消失或进程已退出，请暂缓使用并复查。'
         Set-LightLayout
@@ -611,6 +715,10 @@ function Test-AuditFreshness {
         Reset-AuditView '上次检查已超过有效期或系统时间改变，请重新检查。'
         return
     }
+    if($script:egressSnapshot){
+        $age=([DateTimeOffset]::UtcNow-$script:egressSnapshot.stamp).TotalSeconds
+        if($age -ge 180 -or $age -lt -5){Clear-EgressResult '出口检测结果已过期，请重新检查。'}
+    }
     if($script:manualState.entries.Count){
         Sync-ClaudeSafetyConfirmations $script:latestReport $script:manualState
         if($script:manualState.dirty){Save-CurrentConfirmations; Update-AllViews}
@@ -618,6 +726,7 @@ function Test-AuditFreshness {
 }
 
 $refresh.Add_Click({Run-Audit})
+$autoRefresh.Add_Click({Update-DetailPanel})
 $floatRefresh.Add_Click({Run-Audit})
 $openFull.Add_Click({Show-FullDashboard})
 $compact.Add_Click({Switch-LightLayout ($compact.IsChecked -eq $true)})
@@ -655,6 +764,33 @@ if($SelfTest){
         $size=$script:detailPanel.Children.Count
         if($cards.Children.Count -ne 7 -or $script:lights.Count -ne 7 -or $size -lt 1){throw 'Rendering check failed.'}
         $sampleCount=$script:latestReport.checks.Count
+        if($script:egressAuto -or $script:egressRequested -or $script:latestReport.mode -ne 'offline-local' -or
+            $script:testEgressControls.choice.SelectedValue -cne 'US' -or $script:testEgressControls.auto.IsChecked -or
+            -not $script:testEgressControls.once.IsEnabled){throw 'Unexpected network defaults or missing controls'}
+        # In-memory fixture only. SelfTest never passes -CheckEgress to a child.
+        $fixture=($script:latestReport|ConvertTo-Json -Depth 8|ConvertFrom-Json)
+        $fixture.mode='proxy-egress'
+        $found=$fixture.checks | Where-Object id -eq 'public-egress'
+        $found.automated=$true; $found.status='pass'; $found.source='egress'; $found.confirmationKey='a'*64
+        Merge-EgressResult $fixture
+        $copy=[pscustomobject]@{mode='offline-local';checks=@($found.PSObject.Copy())}
+        $copy.checks[0].source='manual'; $copy.checks[0].status='unknown'
+        Merge-EgressResult $copy
+        if($copy.checks[0].status -ne 'pass' -or $copy.checks[0].source -ne 'egress'){throw 'Lost valid snapshot'}
+        $copy.checks[0].confirmationKey='b'*64; $copy.checks[0].status='unknown'
+        Merge-EgressResult $copy
+        if($script:egressSnapshot -or $copy.checks[0].status -ne 'unknown'){throw 'Mismatched egress binding'}
+        Merge-EgressResult $fixture
+        $script:egressSnapshot.stamp=[DateTimeOffset]::UtcNow.AddSeconds(-181)
+        Test-AuditFreshness
+        if($script:egressSnapshot -or ($script:latestReport.checks | Where-Object id -eq 'public-egress').status -ne 'unknown'){
+            throw 'Expired egress evidence retained'
+        }
+        $script:testEgressControls.choice.SelectedIndex=1
+        if($script:egressCountry -ne ''){throw 'Display only selection failed'}
+        $script:testEgressControls.choice.SelectedIndex=0
+        if($script:egressCountry -ne 'US'){throw 'Country selection failed'}
+        'PASS offline egress controls, default region, display only, stale and context-bound results'
         $script:watchAlert=''
         Switch-LightLayout $true
         if($floating.Width -ne 218 -or $floatHeader.Visibility -ne 'Collapsed' -or
@@ -676,7 +812,7 @@ if($SelfTest){
 
 $timer=New-Object Windows.Threading.DispatcherTimer
 $timer.Interval=[TimeSpan]::FromSeconds(60)
-$timer.Add_Tick({if($autoRefresh.IsChecked){Run-Audit}})
+$timer.Add_Tick({if($autoRefresh.IsChecked){Run-Audit -WithEgress:$script:egressAuto}})
 $poll=New-Object Windows.Threading.DispatcherTimer
 $poll.Interval=[TimeSpan]::FromMilliseconds(250)
 $poll.Add_Tick({Receive-Audit})

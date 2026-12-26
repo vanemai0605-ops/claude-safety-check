@@ -1,8 +1,8 @@
 # Claude 安心检查
 
-Windows 版 · v1.1.2 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [七类检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
+Windows 版 · v1.2.0 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [七类检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
 
-把 Claude 网页版的 **专用 Firefox 入口** 与 **七灯悬浮窗** 装在同一台电脑上。日常复查只在本机进行。防火墙变更、真实断线测试和第三方 IP 检测均独立操作。项目由社区维护，无法预测账号处理结果。
+把 Claude 网页版的 **专用 Firefox 入口** 与 **七灯悬浮窗** 装在同一台电脑上。日常复查默认离线。公网出口查询、真实断线测试和防火墙变更均按需单独开启。项目由社区维护，无法预测账号处理结果。
 
 | 桌面图标 | 用途 |
 | --- | --- |
@@ -40,6 +40,12 @@ Set-Location -LiteralPath (Join-Path $root 'skills\claude-safety-check')
 .\scripts\Install-ClaudeFirefox.ps1 -ShortcutOnly
 .\scripts\Open-ClaudeSafe.ps1 -DesktopEntry -CheckOnly
 ```
+
+## 可选的公网出口检查
+
+进入「网络链路 → 公网出口」，选择预期地区（默认美国 US），点「检查一次」。选「仅显示」可查看出口地区，不判定通过。需要持续复查时，同时勾选「本次运行自动检查」和顶部的「每 60 秒自动复查」。出口自动检查默认关闭，重启安心灯后需重新开启。
+
+专用配置、DigiLink、网络环境和 Firefox 防火墙均核验通过后，工具才会经本机代理向 Cloudflare 发出 HTTPS 请求。对方可见出口 IP，工具不显示或保存完整 IP。地区匹配只适用于这次请求，Claude 网页、DNS 和 WebRTC 仍要单独核实。详见[命令行用法与结果时效](claude-safety-check/references/check-model.md#公网出口检查)。
 
 ## 日常复查与断线测试
 
