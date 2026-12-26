@@ -1,7 +1,6 @@
 interface:
   display_name: "Claude 安心检查"
-  short_description: "首次配置、检查 Claude 使用链路并显示桌面安心灯"
-  default_prompt: "Use $claude-safety-check to guide my first-time Claude setup, inspect the local environment, and show the desktop safety dashboard."
+  short_description: "配置专用火狐，检查 DNS、WebRTC 和防火墙，预演断线保护并显示安心灯"
+  default_prompt: "用 $claude-safety-check 检查 ClaudeSafe、代理和断线保护，先给出本机证据和防火墙预演，不修改网络。"
 policy:
   allow_implicit_invocation: false
-

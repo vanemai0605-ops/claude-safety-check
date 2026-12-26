@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClaudeSafe · 本机检查</title>
+<style>
+  * { box-sizing:border-box }
+  body { background:#10151e; color:#f0f4fa; margin:0; display:grid; place-items:center;
+    min-height:100vh; font:16px/1.7 system-ui,"Microsoft YaHei",sans-serif }
+  main { width:min(92%,35rem); padding:clamp(1.4rem,5vw,2.5rem); background:#1b2330;
+    border:1px solid #324053; border-radius:1.3rem }
+  header { color:#b2c3de; font-weight:600; letter-spacing:.04em }
+  h1 { margin:.8em 0 .4em; font-size:1.65rem; line-height:1.4 }
+  h1::before { content:""; display:inline-block; width:.55em; height:.55em;
+    vertical-align:.08em; border-radius:50%; margin-right:.5em; background:var(--lamp,#98a1af) }
+  p { margin:.7em 0; color:#c4cedf }
+  footer { font-size:.84rem; color:#9baac2; margin-top:1.7rem; padding-top:1rem; border-top:1px solid #334155 }
+</style>
+<main>
+  <header>ClaudeSafe · 当前窗口检查</header>
+  <h1 id="result">WebRTC 尚未检查</h1>
+  <p id="hint">请在 Firefox 中启用 JavaScript 后重试。</p>
+  <p>这页只检查当前窗口。普通火狐和专用火狐可以同时打开，两边的设置各自独立。</p>
+  <p>自检后请保存工作并关闭专用窗口，再从桌面「Claude 安心使用」进入。专用入口会先检查浏览器、DigiLink 和防火墙配置。</p>
+  <footer>本页在电脑上运行，不发送测试请求。DNS 出口和 DigiLink 断线后的行为仍需单独验证。</footer>
+</main>
+<script>
+  const available = typeof window.RTCPeerConnection !== 'undefined' ||
+                    typeof window.mozRTCPeerConnection !== 'undefined';
+  const result = document.getElementById('result');
+  result.textContent = available ? 'WebRTC 仍可用' : '网页无法使用 WebRTC 连接';
+  result.style.setProperty('--lamp', available ? '#ff6767' : '#38d392');
+  document.title = 'ClaudeSafe · ' + result.textContent;
+  document.getElementById('hint').textContent = available
+    ? '请先检查是否从桌面的「Claude 安心使用」进入。若已进入专用窗口，请核对 WebRTC 开关。'
+    : '本页没有检测到网页发起 WebRTC 点对点连接所需的接口。';
+</script>
+</html>

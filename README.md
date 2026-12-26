@@ -1,80 +1,68 @@
 # Claude 安心检查
 
-一个面向 Windows 初次使用者的 Codex skill，用本地只读检查和桌面“安心灯”帮助区分：已验证、需要处理、尚未验证与不适用。
+Windows 版 · v1.1.0 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [七类检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
 
-它不会保证账号安全，也不会通过修改位置、身份或付款资料来规避服务条款。使用 Claude 前，请先确认自己的实际所在地属于 [Claude 官方支持地区](https://support.claude.com/en/articles/8461763-where-can-i-access-claude)。Firefox 应从 [Mozilla 官方渠道](https://www.mozilla.org/firefox/windows/) 安装。
+把 Claude 网页版的 **专用 Firefox 入口** 与 **七灯悬浮窗** 装在同一台电脑上。日常复查只在本机进行。防火墙变更、真实断线测试和第三方 IP 检测均独立操作。项目由社区维护，无法预测账号处理结果。
 
-## 包含内容
+| 桌面图标 | 用途 |
+| --- | --- |
+| Claude 安心检查 | 查看账号、设备、浏览器、网络、隐私、Claude Code 和第三方授权。按住标题拖动，点灯查看详情 |
+| Claude 安心使用 | 先核对专用配置与 DigiLink 进程，再打开专用 Firefox。可要求 Firefox 防火墙规则通过 |
 
-- 7 类本地检查：账号与付款、设备环境、浏览器隔离、网络链路、隐私权限、Claude Code、第三方内容。
-- 可移动、置顶的三色“安心灯”：绿为已有证据，红为需要处理，灰为未知、人工未确认或不适用。
-- Firefox `ClaudeSafe` 独立 Profile 与桌面入口。
-- DigiLink 本地代理端口的 fail-closed 配置模板。
-- 人工确认复选框；确认结果只保存在本机，不上传敏感资料。
-- 中文首次使用流程图和逐步说明。
+**绿灯**有通过依据，详情区分自动检查、独立实测与人工确认。**红灯**需要处理或复核。**灰灯**有未验证项目，或整类仅作说明、不适用。无需追求七灯全绿。
 
-## 安装
+## 安装或升级
 
-### 让 Codex 安装
-
-把本仓库的 `claude-safety-check` 子目录作为 skill 安装。可以在 Codex 中说：
-
-> 请安装 https://github.com/vanemai0605-ops/claude-safety-check 中的 claude-safety-check 子目录作为 skill。
-
-安装完成后，在下一轮对话中说：
-
-> 使用 claude-safety-check 帮我完成首次配置。
-
-### 手动安装
-
-需要 Windows 10/11 和 Windows PowerShell 5.1。首次安装在 PowerShell 中运行：
+下载 [GitHub ZIP](https://github.com/vanemai0605-ops/claude-safety-check/archive/refs/heads/main.zip) 并完整解压，或使用本地发布包。核对来源和脚本后，在含 `Install-ClaudeSafety.ps1` 的目录打开普通 Windows PowerShell。系统自带的 5.1 即可，已有 PowerShell 7 也可以保留。若系统阻止运行，请先核实来源并遵循本机执行策略。
 
 ```powershell
-git clone https://github.com/vanemai0605-ops/claude-safety-check.git
-Set-Location .\claude-safety-check
-$skillBase = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
-$skillDest = Join-Path $skillBase 'skills\claude-safety-check'
-if (Test-Path -LiteralPath $skillDest) { throw '已有安装，请先备份本机配置和人工确认记录再更新。' }
-New-Item -ItemType Directory -Path (Split-Path $skillDest -Parent) -Force | Out-Null
-Copy-Item -LiteralPath .\claude-safety-check -Destination $skillDest -Recurse
+.\Install-ClaudeSafety.ps1
+.\Install-ClaudeSafety.ps1 -Apply -DesktopShortcut
 ```
 
-创建安心灯桌面快捷方式：
+第一行只预览。第二行校验文件、安装 Skill，并在缺少同名入口时创建「Claude 安心检查」。默认目标为 `$HOME\.codex\skills\claude-safety-check`，设置了 `CODEX_HOME` 时优先使用该路径。安装器按清单逐文件核对 SHA-256，清单本身不能证明作者身份。安装不会下载浏览器、修改防火墙、切换代理、登录或更改系统时区。
+
+重新打开 Codex 会话后可直接说「用 $claude-safety-check 做一次本机检查，列出红灯原因和灰灯中还缺的证据」。也可以不用 Codex，直接运行桌面安心灯。
+
+## 准备专用入口
+
+先按[首次使用说明](claude-safety-check/references/first-use-guide.md)核对使用条件、系统设置和 Firefox 来源。进入**安装后的** Skill 文件夹。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "$skillDest\scripts\Install-DesktopShortcut.ps1"
+$root = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
+Set-Location -LiteralPath (Join-Path $root 'skills\claude-safety-check')
+.\scripts\Install-ClaudeFirefox.ps1 -ProxyPort 7892 -WhatIf
 ```
 
-## 使用
-
-以下命令从克隆后的仓库根目录执行。只做离线检查：
+`7892` 是示例，先核对实际 HTTP 代理端口。首次创建专用配置时，确认预演结果后去掉 `-WhatIf`。已有 ClaudeSafe 时使用下面的命令保留偏好并升级入口。已部署 Firefox 防火墙且要求强制检查时，在第一行追加 `-RequireFirewall`。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\claude-safety-check\scripts\Collect-ClaudeSafety.ps1
+.\scripts\Install-ClaudeFirefox.ps1 -ShortcutOnly
+.\scripts\Open-ClaudeSafe.ps1 -DesktopEntry -CheckOnly
 ```
 
-打开安心灯：
+## 日常复查与断线测试
+
+- 完整界面可开启紧凑模式、查看最近 30 次灯色变化，或逐项撤销人工确认。默认 60 秒复查一次，检查失败或超过 3 分钟没有新结果时清除旧结论。
+- 监听检查约每 2 秒核对一次本机代理端口和进程。掉线时提醒，恢复后重新采集。它无法识别全部上游故障，不会强制关闭正在工作的 Firefox。
+- 需要程序级限制时先读[防火墙预演、验收和回退](claude-safety-check/references/AUDIT-GUIDE.md)。同一 Firefox 程序路径的所有窗口都会受影响。桌面版和命令行需单独评估。
+- **断线实测**需已通过的 Firefox 防火墙检查、普通用户会话、带 tkinter 的 Python 3.10 或以上版本。优先使用本机 Codex 配套 Python。无配套运行时可在命令行用 `-PythonPath` 指定完整路径。`.\scripts\Test-ClaudeSafeDisconnect.ps1 -Preview` 只做预检。实际测试由用户启动，临时管理员采样器会收集系统级 DNS 和网络事件，独立 Firefox 会访问示例域名。请先保存工作并关闭 Claude 页面。
+- [适用边界](claude-safety-check/references/THREAT-MODEL.md)介绍了回环代理、上游解析、手动确认和真实流量的区别。
+
+## 回退一个版本
+
+关闭旧安心灯，回到升级时使用的解压目录。把升级输出中的 `BackupId` 交给同一版安装器。以下命令先预演再执行。若升级后的文件又被改动，请先保存差异。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\claude-safety-check\scripts\Show-ClaudeSafetyDashboard.ps1
+$backup = Read-Host '请输入升级时保存的 BackupId'
+.\Install-ClaudeSafety.ps1 -Rollback $backup
+.\Install-ClaudeSafety.ps1 -Rollback $backup -Apply
 ```
 
-首次使用请阅读 [首次使用流程](claude-safety-check/references/first-use-guide.md)。完整状态含义见 [检查模型](claude-safety-check/references/check-model.md)。
+回退只恢复 Skill 文件。专用 Firefox 偏好、桌面入口、个人确认及防火墙分别管理。回退后先检查快捷方式与旧版启动脚本的兼容性。备份位于 Codex 主目录的 `backups\claude-safety-check` 下。
 
-安心灯的使用方式：按住顶部标题区域拖动；点击“详情”打开完整面板；点击“查看本类详情”查看证据；确实完成人工核对后才能勾选确认，取消勾选恢复未知。窗口每 60 秒自动复查，可手动刷新或关闭自动复查。
+## 隐私与测试
 
-人工确认保存在 `claude-safety-check/state/manual-confirmations.json`，不随发布包提供。它是你上次核对的记录，环境改变后应取消旧勾选并重新检查。
+离线报告不查询公网 IP。涉及公网出口、节点变化、账号、付款与连接器的项目需要另行核对。请勿将个人配置、日志、实测原始文件和备份发布到仓库。仓库中的 `tests` 提供回归用例，[验证清单](CHANGELOG.md)区分离线、回环和需要实际设备的场景。
 
-## 重要限制
-
-- 自动检查默认离线，不主动把公网 IP、DNS 或账号资料发给第三方。
-- 外部 IP、DNS 泄漏与断线测试必须在用户知情后单独进行。
-- 绿色表示“这项检查已有证据”，不是账号安全保证。
-- 当前版本提供代理配置和断线检查指引；不会在 DigiLink 断线时自动关闭 Firefox，也不是整台电脑的断网开关。
-- 网页版用户不使用 Claude Code 时，Claude Code 灯保持灰色“不适用”是正常结果。
-- 防火墙、代理、IPv6、定位和浏览器设置均不得在未解释影响并取得同意时修改。
-
-## License
-
-MIT
-
+[MIT 许可证](LICENSE)

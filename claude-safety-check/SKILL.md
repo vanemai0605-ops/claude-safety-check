@@ -1,58 +1,39 @@
 ---
 name: claude-safety-check
-description: Guide first-time Windows and Firefox setup for Claude, audit the local safety and privacy posture, and present evidence in a movable desktop light dashboard. Use for Claude setup, environment checks, leak-risk reviews, permission audits, or post-update rechecks; do not use to promise account safety, bypass regional terms, or silently change system settings.
+description: 检查 Windows 上的 ClaudeSafe Firefox、DigiLink 代理、DNS、WebRTC 和程序防火墙。适用于首次配置 Claude、恢复专用入口、查看七类三色安心灯、排查断线直连和更新后复核。支持按程序预演防火墙、独立断线实测与回退。
 ---
 
-# Claude Safety Check
+# Claude 安心检查
 
-Assess the whole chain: account context, device, browser, network, location permissions, third-party inputs, and Claude Code permissions. Report evidence and uncertainty; never reduce the result to only the exit IP. This skill also guides a Windows beginner through first-time Firefox setup without handling credentials or fabricating location signals.
+先区分用户要求的是检查、修复、实测还是登录引导。使用用户已有的目标环境。描述每条结论的证据和有效范围，按风险、待核对、未知、已确认的顺序汇报。不要为了点亮绿灯修改无关配置。
 
-## Workflow
+## 先看本机
 
-1. For first-time setup, read [references/first-use-guide.md](references/first-use-guide.md). For report interpretation or dashboard changes, read [references/check-model.md](references/check-model.md).
-2. Before login, confirm that the user's actual location is currently supported using Claude's official support list. Stop when unsupported or uncertain; do not propose a workaround.
-3. Install Firefox only through Mozilla or Microsoft Store. After Firefox exists, create or repair the dedicated profile only with user authorization:
+以下命令在包含本文件的目录中运行。Codex 根据当前 Skill 的实际位置解析脚本路径。Windows PowerShell 5.1 可运行全部入口，PowerShell 7 可用于命令行。快捷方式和系统跟踪使用系统自带的 Windows PowerShell。
 
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File "${CLAUDE_SKILL_DIR}\scripts\Install-ClaudeFirefox.ps1" -ProxyPort 7892
-   ```
+```powershell
+.\scripts\Collect-ClaudeSafety.ps1
+.\scripts\Open-ClaudeSafe.ps1 -DesktopEntry -CheckOnly
+```
 
-   Confirm the real DigiLink listener port before choosing `-ProxyPort`. Explain that this changes only the dedicated Firefox profile.
-4. Run the read-only collector:
+- 常规检查保持离线。一个检查请求不包含打开网站、关闭程序、断开代理、修改系统设置或登录。需要图形界面时执行 `.\scripts\Show-ClaudeSafetyDashboard.ps1`，加 `-Full` 直接看完整界面。
+- 检查前确认目标是网页、桌面版还是 Claude Code。网页窗口在地址栏输入 `about:support` 核对配置目录。不能靠锁文件、进程名或其他浏览器的检测结果判定当前标签页。
+- 按[检查模型](references/check-model.md)解释七类结果。明确区分自动检查、独立实测、人工确认、纯说明和不适用。灰色保留未知。网络代理、DNS、WebRTC、系统定位、网页授权分别判断。
+- 仅在用户需要保存报告时用 `-OutputPath` 并选择新的私人路径。`-Json` 供本机界面使用，含内部标识。不要分享原始日志、付款资料、账号、令牌、完整地址、对话或用户目录。区分授权能力、实际调用及传入对话的内容。
 
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File "${CLAUDE_SKILL_DIR}\scripts\Collect-ClaudeSafety.ps1"
-   ```
+## 首次配置与入口修复
 
-   Claude Code expands `${CLAUDE_SKILL_DIR}` to the installed skill directory. In another compatible agent, resolve the directory containing this `SKILL.md` before running the script. The default run is offline and returns results without writing a report. Export JSON only when the user explicitly requests a saved report by passing `-OutputPath`.
-5. Explain failed and review items first, cite the returned evidence, and keep `unknown`, `info`, `na`, and manual checks distinct from `pass`. Never summarize an untested category as “no action needed.” Do not paste the report into Claude or any external service unless the user explicitly requests that transmission.
-6. When a visual check is useful, launch the local dashboard. The dashboard is part of this skill. It opens as an always-on-top, movable floating light panel; click any light or “详情” for the complete dashboard:
+1. 按[首次流程和流程图](references/first-use-guide.md)核对实际使用资格、时区、语言和键盘。只按真实使用需要调整设备，不根据 IP 数据库伪装所在位置。
+2. 从 Mozilla 官方来源安装 Firefox。先核实 DigiLink 本机 HTTP 代理端口，再按用户要求创建独立配置。`.\scripts\Install-ClaudeFirefox.ps1 -ProxyPort 7892 -WhatIf` 用于预演。端口以实际值为准。写入前说明对专用配置和桌面入口的影响。不关闭正在使用的窗口。
+3. 缺少入口或旧版入口直开网页时使用 `-ShortcutOnly` 保留偏好。已有 Firefox 防火墙保护时保留 `-RequireFirewall`。用 `-CheckOnly -DesktopEntry` 验证入口，`-LocalCheck` 用于专用配置空闲时打开本机自检页。自检页只检查 WebRTC 接口。
+4. 询问用户是否需要调整 IPv6，先说明可能影响。没有授权时保留原设置。仅经用户同意，在目标 Firefox 中进行第三方出口、DNS 和 WebRTC 检测，提醒站点会收到请求。第三方评分不能判定账号资格。
+5. 使用专用入口前先说明红灯和关键未知项。确认官方支持范围后引导用户亲自完成登录、验证码和付款。不要收取、转录或保存这些内容。
 
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File "${CLAUDE_SKILL_DIR}\scripts\Show-ClaudeSafetyDashboard.ps1"
-   ```
+## 防火墙与断线验收
 
-7. Ask whether the user wants to keep or disable IPv6 only after explaining the observed IPv6 path and side effects. Never disable IPv6 automatically.
-8. Public exit-IP, DNS-leak, or WebRTC tests contact third parties. Open them only after informed user consent, and never equate a third-party score with Claude's own decision.
-9. Open Claude only with `scripts/Open-ClaudeSafe.ps1` or the `Claude 安心使用` shortcut. Hand control to the user for Google/email login, passwords, emailed links, codes, CAPTCHA, age checks, and payment.
-10. Offer remediation as instructions. Do not alter proxy, firewall, location, browser, DNS, or Claude permissions unless the user explicitly asks. A kill-switch test deliberately interrupts connectivity and is always a separate, explicit action.
+先读[操作说明](references/AUDIT-GUIDE.md)和[适用边界](references/THREAT-MODEL.md)。桌面版还需查[独立程序与助手示例](examples/claude-desktop-example.md)。
 
-## Interpretation rules
-
-- Say "no issue detected by this check", never "safe" or "guaranteed".
-- Treat account, billing, physical location, browser site permissions, connector data, and kill-switch behavior as locally unverifiable unless direct evidence exists. Do not ask the user to disclose those values merely to make the dashboard green.
-- Keep three concepts separate: permission configured, feature invoked, and content actually entered a conversation.
-- A Claude Code allow rule means capability is configured. A summarized tool-use count means activity was observed. Neither alone proves what data was transmitted.
-- Mask public IP addresses and redact credentials embedded in proxy URLs.
-- Keep automatic checks offline. Public exit-IP and DNS-leak services reveal a request to a third party and are outside the automatic audit.
-- Treat the ClaudeSafe fail-closed proxy configuration, the local DigiLink listener, and a real disconnect test as three separate facts. None substitutes for the others.
-- Keep the overview compact. Summarize process families and counts; put paths, rule names, and other technical evidence behind details.
-- In the floating panel use exactly three category-lamp states: green only when the category has explicit passing evidence and no unknown or unconfirmed manual item, red for `risk` or `review`, and gray for unknown, unverified, informational-only, or not-applicable categories.
-- The local dashboard may offer a reversible checkbox for checks that genuinely require human judgment. A checked item is green only as an explicit `人工确认`, is stored under the local `state` directory, and must never be described as automatically verified or committed to a repository.
-- Do not infer policy compliance or eligibility from network geography. Refer the user to current service terms when that judgment matters.
-- Re-run after browser, operating-system, network-tool, firewall-rule, or Claude updates.
-
-## Configuration
-
-Copy `references/config.example.json` to a private path and pass it with `-ConfigPath`. Expected values convert otherwise ambiguous observations such as timezone, language, and dedicated Firefox profile naming into explicit comparisons. Do not commit personal configuration or full reports.
-
+- 按程序列出实际路径、辅助进程、网络接口和影响范围。Firefox 同一程序的所有配置都会受影响。排除代理核心、共享系统进程和无关程序。先确认回环代理可用，透明隧道可能需要不同方案。
+- `Install-ProxyOnly.ps1` 和 `Remove-ProxyOnly.ps1` 默认预演。只有具体变更已获同意才使用 `-Apply`。替换时逐个核对 `-RetirePaths`。先禁用再考虑永久删除。核对备份、有效策略、正常连接和可关联拦截事件。不要自动导入整机策略。
+- `.\scripts\Test-ClaudeSafeDisconnect.ps1 -Preview` 仅预检。实际测试需要用户保存工作、关闭 Claude、同意短时系统跟踪和访问示例站点。由用户手动断开和重连 DigiLink。仅采样器临时提权。未实测、超时、取消、缺失对照或路径改变时保留未知。
+- 观察到代理端口消失和代理上游不可用是不同场景。网页失败不能证明 DNS 没有外发。不要把测试结果扩展到其他配置、整台电脑或未来的所有请求。切换节点、代理模式、账号或授权后主动重新核实。不要自动勾选人工项目或强制结束用户程序。

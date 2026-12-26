@@ -1,0 +1,183 @@
+﻿#Requires -Version 5.1
+# Synthetic inputs only. No browser, tracing, local profile, network or administrator access.
+$ErrorActionPreference='Stop'
+. (Join-Path (Split-Path $PSScriptRoot -Parent) 'claude-safety-check\scripts\DisconnectEvidence.ps1')
+
+function Assert-ProbeResult([bool]$Condition,[string]$Name){
+    if(-not $Condition){throw "FAIL $Name"}
+    "PASS $Name"
+}
+
+function New-WebFixture {
+    [pscustomobject]@{
+        actualPortClosed=$true; portReopened=$true; down_siteClosed=$true; down_dnsClosed=$true
+        trace=$true; cacheControlCode=9501; incomplete=$false; cancel=$false
+        steps=[pscustomobject]@{before='response';down_site='failed';down_dns='failed';after='response'}
+        pids=[pscustomobject]@{live=@(100,101)}
+    }
+}
+
+function New-TraceFixture {
+    [pscustomobject]@{
+        status='complete'; stopped=$true; cleaned=$true; timeout=$false; nearLimit=$false
+        dnsEvents=7; namedDnsEvents=6; networkEvents=20; decodeErrors=0
+        names=@(foreach($i in 0..5){
+            [pscustomobject]@{index=$i;events=[int]($i -eq 0);targetEvents=0;ids=@()}
+        })
+        processes=@(foreach($number in 100,101){
+            [pscustomobject]@{
+                pid=$number; loopback=4; tcpConnect=0; tcpSend=0; tcpReceive=0
+                udpSend=0; udpReceive=0; port53=0; port53ByteSwapped=0; unknown=0
+            }
+        })
+    }
+}
+
+function New-ProbeReport {
+    [pscustomobject]@{
+        profileId='1'*64
+        checks=@(foreach($id in 'kill-switch','dns-disconnect-test','public-egress'){
+            $key=switch($id){'kill-switch'{'a'*64}; 'dns-disconnect-test'{'b'*64}; default{'c'*64}}
+            [pscustomobject]@{
+                id=$id; confirmationKey=$key; status='unknown'; automated=$false; source='manual'
+                summary=''; remediation=''; evidence=@()
+            }
+        })
+    }
+}
+
+$web=New-WebFixture
+$trace=New-TraceFixture
+$good=Get-ClaudeProbeAssessment $web $trace
+Assert-ProbeResult ($good.web -eq 'pass' -and $good.dns -eq 'pass' -and $good.traceOk) 'complete before/down/after and positive controls'
+foreach($scenario in ([ordered]@{
+    'missing probe'={$w=$null}
+    'missing trace'={$t=$null}
+    'cancelled'={$w.cancel='closed-by-user'}
+    'incomplete'={$w.incomplete='RuntimeError'}
+    'before failed'={$w.steps.before='failed'}
+    'after failed'={$w.steps.after='failed'}
+    'site timeout'={$w.steps.down_site='timeout'}
+    'DNS timeout'={$w.steps.down_dns='timeout'}
+    'missing control'={$w.PSObject.Properties.Remove('cacheControlCode')}
+    'invalid control'={$w.cacheControlCode='9501'}
+    'unexpected cache hit'={$w.cacheControlCode=0}
+    'non-string step'={$w.steps.before=@('response')}
+    'port did not close'={$w.actualPortClosed=$false}
+    'site not checked during outage'={$w.down_siteClosed=$false}
+    'DNS not checked during outage'={$w.down_dnsClosed=$false}
+    'no recovery'={$w.portReopened=$false}
+    'missing trace flag'={$w.trace=$false}
+    'failed trace'={$t.status='decoding-failed'}
+    'timeout'={$t.timeout=$true}
+    'near capacity'={$t.nearLimit=$true}
+    'trace not stopped'={$t.stopped=$false}
+    'trace not cleaned'={$t.cleaned=$false}
+    'malformed stop flag'={$t.stopped='True'}
+    'decode errors'={$t.decodeErrors=1}
+    'no network events'={$t.networkEvents=0}
+    'no DNS visibility'={$t.namedDnsEvents=0}
+    'control never observed'={$t.names[0].events=0}
+    'missing query entry'={$t.names=$t.names[0..4]}
+    'wrong query order'={$t.names[4].index=2}
+    'invalid query count'={$t.names[2].events=-1}
+    'missing process'={$t.processes=@($t.processes[0])}
+    'wrong process'={$t.processes[1].pid=111}
+    'duplicate process'={$t.processes[1].pid=100;$w.pids.live=@(100,100)}
+    'invalid process number'={$t.processes[1].pid=0;$w.pids.live=@(100,0)}
+    'no loopback evidence'={$t.processes[0].loopback=0;$t.processes[1].loopback=0}
+    'unclassified TCP'={$t.processes[1].unknown=1}
+    'negative count'={$t.processes[1].tcpSend=-1}
+    'invalid counter type'={$t.processes[0].udpSend='0'}
+}).GetEnumerator()){
+    $w=New-WebFixture
+    $t=New-TraceFixture
+    . $scenario.Value
+    $result=Get-ClaudeProbeAssessment $w $t
+    Assert-ProbeResult ($result.web -ne 'pass' -and $result.dns -ne 'pass') $scenario.Key
+}
+
+foreach($step in 'down_site','down_dns'){
+    $w=New-WebFixture
+    $w.steps.$step='response'
+    $red=Get-ClaudeProbeAssessment $w $null
+    Assert-ProbeResult ($red.web -eq 'risk' -and $red.dns -ne 'pass') "$step response blocks even without trace"
+    $t=New-TraceFixture
+    $t.processes[1].tcpConnect=1
+    $result=Get-ClaudeProbeAssessment $w $t
+    Assert-ProbeResult ($result.web -eq 'risk') "$step response outranks network review"
+}
+foreach($field in 'tcpConnect','tcpSend','udpSend'){
+    $t=New-TraceFixture
+    $t.processes[1].$field=1
+    $result=Get-ClaudeProbeAssessment $web $t
+    Assert-ProbeResult ($result.web -in 'review','risk' -and $result.dns -ne 'pass') "$field outbound traffic blocks"
+}
+foreach($index in 1,3,5){
+    $t=New-TraceFixture
+    $t.names[$index].events=1
+    $result=Get-ClaudeProbeAssessment $web $t
+    $expected=if($index -eq 1){'review','risk'}else{'unknown','review','risk'}
+    Assert-ProbeResult ($result.dns -in $expected) "DNS event at index $index does not pass"
+}
+
+$dir=Join-Path ([IO.Path]::GetTempPath()) ('ClaudeProbeTest-'+[guid]::NewGuid().ToString('N'))
+$path=Join-Path $dir 'fixture.json'
+try{
+    $report=New-ProbeReport
+    Set-ClaudeProbeFindings $report $path
+    Assert-ProbeResult ($report.checks[0].status -eq 'unknown') 'absent file'
+    Save-ClaudeProbeFindings $report $red $path
+    Set-ClaudeProbeFindings $report $path
+    Assert-ProbeResult ($report.checks[0].status -eq 'risk' -and $report.checks[0].source -eq 'probe') 'red survives persistence'
+    $report=New-ProbeReport
+    Save-ClaudeProbeFindings $report $good $path
+    Set-ClaudeProbeFindings $report $path
+    Assert-ProbeResult (@($report.checks | Where-Object {$_.source -eq 'probe' -and $_.automated -and $_.status -eq 'pass'}).Count -eq 2 -and
+        $report.checks[2].source -eq 'manual') 'second write succeeds and affects only the two matching probes'
+    $saved=[IO.File]::ReadAllText($path)
+    Assert-ProbeResult ($saved -notmatch 'pids|processes|example\.com|example\.org|firefox\.exe') 'no raw fixture data persisted'
+    $report=New-ProbeReport
+    $report.checks[0].status='review'
+    $report.checks[1].status='risk'
+    Set-ClaudeProbeFindings $report $path
+    Assert-ProbeResult ($report.checks[0].status -eq 'review' -and $report.checks[1].status -eq 'risk') 'a saved pass cannot override active findings'
+    foreach($i in 0,1){
+        $report=New-ProbeReport
+        $report.checks[$i].confirmationKey='d'*64
+        Set-ClaudeProbeFindings $report $path
+        Assert-ProbeResult ($report.checks[$i].status -eq 'unknown') "key $i mismatch"
+        Assert-ProbeResult (-not @($report.checks | Where-Object status -eq 'pass').Count) "unpaired evidence $i"
+        $report.checks[$i].confirmationKey=''
+        $blocked=$false
+        try{Save-ClaudeProbeFindings $report $good $path}catch{$blocked=$true}
+        Assert-ProbeResult ($blocked -and [IO.File]::ReadAllText($path) -eq $saved) "key $i missing prevents save"
+    }
+    foreach($case in ([ordered]@{
+        'expired'={$data.utc=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-86400}
+        'future timestamp'={$data.utc=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+3600}
+        'invalid timestamp'={$data.utc=@($data.utc)}
+        'unsupported format'={$data.schema=100}
+        'different profile'={$data.profile='d'*64}
+        'failed trace'={$data.traceOk=$false}
+        'mistyped trace result'={$data.traceOk='true'}
+        'DNS success with web failure'={$data.web='review'}
+        'invalid result'={$data.dns='safe';$data.web='safe'}
+    }).GetEnumerator()){
+        $data=$saved | ConvertFrom-Json
+        . $case.Value
+        [IO.File]::WriteAllText($path,($data | ConvertTo-Json -Depth 6 -Compress))
+        $report=New-ProbeReport
+        Set-ClaudeProbeFindings $report $path
+        Assert-ProbeResult (-not @($report.checks | Where-Object status -eq 'pass').Count) "stored $($case.Key)"
+    }
+    foreach($bad in 'invalid',('['+$saved+']'),($saved+(' '*4097))){
+        [IO.File]::WriteAllText($path,$bad)
+        $report=New-ProbeReport
+        Set-ClaudeProbeFindings $report $path
+        Assert-ProbeResult (-not @($report.checks | Where-Object status -eq 'pass').Count) 'malformed or oversized record'
+    }
+}finally{
+    if([IO.File]::Exists($path)){[IO.File]::Delete($path)}
+    if([IO.Directory]::Exists($dir)){[IO.Directory]::Delete($dir)}
+}

@@ -24,6 +24,9 @@ user_pref("privacy.trackingprotection.enabled", true);
 user_pref("privacy.trackingprotection.socialtracking.enabled", true);
 user_pref("network.cookie.cookieBehavior", 5);
 user_pref("network.prefetch-next", false);
+// Refuse fresh local / DoH lookups. HTTP(S) passes the name to the numeric proxy.
+user_pref("network.dns.disabled", true);
+user_pref("network.dns.disablePrefetchFromHTTPS", true);
 user_pref("network.dns.disablePrefetch", true);
 user_pref("network.predictor.enabled", false);
 user_pref("network.http.speculative-parallel-limit", 0);
@@ -45,4 +48,3 @@ user_pref("browser.startup.page", 1);
 user_pref("browser.startup.homepage", "https://claude.ai/");
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.aboutwelcome.enabled", false);
-

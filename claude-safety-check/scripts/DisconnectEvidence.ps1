@@ -1,0 +1,132 @@
+﻿#Requires -Version 5.1
+# Only a local, bounded read. This module never starts tests or changes network settings.
+function Get-ClaudeProbePath {
+    return [IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'),'ClaudeSafety','Tests','last-disconnect.json')
+}
+
+function Get-ClaudeProbeAssessment($Probe,$Trace) {
+    $state=[ordered]@{web='unknown';dns='unknown';traceOk=$false;remote=0;dnsEvents=0;responded=$false}
+    if($null -eq $Probe){return [pscustomobject]$state}
+    $closed=($Probe.actualPortClosed -is [bool] -and $Probe.actualPortClosed)
+    $state.responded=[bool]($closed -and (($Probe.steps.down_site -eq 'response' -and $Probe.down_siteClosed -eq $true) -or
+                ($Probe.steps.down_dns -eq 'response' -and $Probe.down_dnsClosed -eq $true)))
+    if($state.responded){$state.web='risk'}
+    foreach($field in 'before','after','down_site','down_dns'){
+        if($Probe.steps.$field -isnot [string]){return [pscustomobject]$state}
+    }
+    if(($Probe.cacheControlCode -isnot [int] -and $Probe.cacheControlCode -isnot [long]) -or $Probe.cacheControlCode -notin 9501,9701,9003){return [pscustomobject]$state}
+    $valid=$closed -and $Probe.steps.before -ceq 'response' -and $Probe.steps.after -ceq 'response' -and
+        $Probe.steps.down_site -ceq 'failed' -and $Probe.steps.down_dns -ceq 'failed' -and
+        -not $Probe.incomplete -and -not $Probe.cancel
+    foreach($field in 'trace','portReopened','down_siteClosed','down_dnsClosed'){
+        if($Probe.$field -isnot [bool] -or -not $Probe.$field){$valid=$false}
+    }
+    foreach($field in 'timeout','nearLimit','stopped','cleaned'){
+        if($Trace.$field -isnot [bool]){return [pscustomobject]$state}
+    }
+    foreach($field in 'decodeErrors','networkEvents','namedDnsEvents'){
+        if($Trace.$field -isnot [int] -and $Trace.$field -isnot [long]){return [pscustomobject]$state}
+    }
+    if($null -eq $Trace -or $Trace.status -isnot [string] -or $Trace.status -ne 'complete' -or $Trace.timeout -ne $false -or
+        $Trace.nearLimit -ne $false -or $Trace.stopped -ne $true -or $Trace.cleaned -ne $true -or
+        $Trace.decodeErrors -ne 0 -or $Trace.networkEvents -le 0 -or $Trace.namedDnsEvents -le 0 -or
+        @($Trace.names).Count -ne 6 -or $Trace.names[0].events -le 0 -or
+        @($Probe.pids.live).Count -lt 2 -or @($Trace.processes).Count -ne @($Probe.pids.live).Count){
+        return [pscustomobject]$state
+    }
+    $ids=@($Probe.pids.live | Sort-Object -Unique)
+    if($ids.Count -ne @($Probe.pids.live).Count -or $ids.Count -gt 256){return [pscustomobject]$state}
+    foreach($number in @($ids)+@($Trace.processes.pid)){
+        if(($number -isnot [int] -and $number -isnot [long]) -or $number -lt 1){return [pscustomobject]$state}
+    }
+    if(Compare-Object @($Probe.pids.live|Sort-Object -Unique) @($Trace.processes.pid|Sort-Object -Unique)){return [pscustomobject]$state}
+    $local=0
+    foreach($row in $Trace.processes){
+        foreach($field in 'tcpConnect','tcpSend','udpSend','loopback','unknown'){
+            if($row.$field -isnot [int] -and $row.$field -isnot [long]){return [pscustomobject]$state}
+            if($row.$field -lt 0){return [pscustomobject]$state}
+        }
+        if($row.unknown){return [pscustomobject]$state}
+        $local+=$row.loopback
+        $state.remote+=($row.tcpConnect+$row.tcpSend+$row.udpSend)
+    }
+    if($local -le 0){return [pscustomobject]$state}
+    foreach($i in 0..5){
+        $n=$Trace.names[$i]
+        if(($n.index -isnot [int] -and $n.index -isnot [long]) -or $n.index -ne $i -or ($n.events -isnot [int] -and $n.events -isnot [long]) -or $n.events -lt 0){return [pscustomobject]$state}
+    }
+    $state.traceOk=$true
+    # Index 1 is a random host unique to the port-down phase. Index 3 is
+    # used again after recovery, so unrelated matches there stay inconclusive.
+    $state.dnsEvents=$Trace.names[1].events
+    if($state.remote -gt 0 -and $closed -and -not $state.responded){$state.web='review'}
+    if($state.dnsEvents -gt 0 -and $closed){$state.dns='review'}
+    if($valid -and $state.remote -eq 0){
+        $state.web='pass'
+        if($state.dnsEvents -eq 0 -and $Trace.names[3].events -eq 0 -and $Trace.names[5].events -eq 0){$state.dns='pass'}
+    }
+    return [pscustomobject]$state
+}
+
+function Save-ClaudeProbeFindings($Report,$Assessment,[string]$Path=(Get-ClaudeProbePath)) {
+    $kill=@($Report.checks | Where-Object id -eq 'kill-switch')
+    $dns=@($Report.checks | Where-Object id -eq 'dns-disconnect-test')
+    if($kill.Count -ne 1 -or $dns.Count -ne 1 -or $Report.profileId -notmatch '^[a-f0-9]{64}$' -or
+       $kill[0].confirmationKey -notmatch '^[a-f0-9]{64}$' -or $dns[0].confirmationKey -notmatch '^[a-f0-9]{64}$'){
+        throw '没有可绑定的当前环境，未保存为通过。'
+    }
+    $record=[ordered]@{
+        schema=1; utc=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); profile=$Report.profileId
+        webKey=$kill[0].confirmationKey;dnsKey=$dns[0].confirmationKey
+        web=$Assessment.web;dns=$Assessment.dns;traceOk=$Assessment.traceOk
+    }
+    $dir=[IO.Path]::GetDirectoryName($Path)
+    $null=[IO.Directory]::CreateDirectory($dir)
+    foreach($p in $dir,([IO.Path]::GetDirectoryName($dir)),$Path){
+        if((Test-Path -LiteralPath $p) -and ([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint)){throw '实测结果目录异常。'}
+    }
+    $temp=Join-Path $dir ([guid]::NewGuid().ToString('N')+'.tmp')
+    try{
+        $record|ConvertTo-Json -Compress|Out-File -LiteralPath $temp -Encoding ascii -NoClobber
+        if([IO.File]::Exists($Path)){[IO.File]::Replace($temp,$Path,[NullString]::Value)}else{[IO.File]::Move($temp,$Path)}
+    }finally{if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}}
+}
+
+function Set-ClaudeProbeFindings($Report,[string]$Path=(Get-ClaudeProbePath)) {
+    if(-not [IO.File]::Exists($Path)){return}
+    try{
+        $file=Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if($file.Length -gt 4096 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Bad evidence file'}
+        $raw=[IO.File]::ReadAllText($Path)
+        if(-not $raw.TrimStart().StartsWith('{')){return}
+        $r=ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+        if(($r.utc -isnot [int] -and $r.utc -isnot [long]) -or $r.profile -isnot [string] -or $r.web -isnot [string] -or
+           ($r.schema -isnot [int] -and $r.schema -isnot [long])){return}
+        if($r.schema -ne 1 -or $r.profile -ne $Report.profileId -or $r.utc -is [array]){return}
+        $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        if([long]$r.utc -gt $now -or $now-[long]$r.utc -ge 86400){return}
+        $stamp=[DateTimeOffset]::FromUnixTimeSeconds([long]$r.utc).ToLocalTime().ToString('MM-dd HH:mm')
+        $webCheck=@($Report.checks|Where-Object id -eq 'kill-switch')
+        $dnsCheck=@($Report.checks|Where-Object id -eq 'dns-disconnect-test')
+        $pair=$webCheck.Count -eq 1 -and $dnsCheck.Count -eq 1 -and
+            $r.webKey -is [string] -and $r.dnsKey -is [string] -and
+            $r.webKey -match '^[0-9a-f]{64}$' -and $r.dnsKey -match '^[0-9a-f]{64}$' -and
+            $r.webKey -eq $webCheck[0].confirmationKey -and $r.dnsKey -eq $dnsCheck[0].confirmationKey -and
+            $webCheck[0].status -notin 'review','risk' -and $dnsCheck[0].status -notin 'review','risk'
+        foreach($check in $Report.checks){
+            if($check.status -in 'risk','review' -or $check.id -notin 'kill-switch','dns-disconnect-test' -or $check.confirmationKey -notmatch '^[a-f0-9]{64}$'){continue}
+            $web=$check.id -eq 'kill-switch'
+            $key=if($web){$r.webKey}else{$r.dnsKey}
+            $status=if($web){$r.web}else{$r.dns}
+            if($key -isnot [string] -or $check.confirmationKey -ne $key -or $status -isnot [string] -or $status -notin 'pass','risk','review','unknown'){continue}
+            if($status -eq 'pass' -and (-not $pair -or $r.traceOk -isnot [bool] -or -not $r.traceOk -or $r.web -ne 'pass')){continue}
+            $check.status=$status; $check.automated=$true; $check.source='probe'
+            $check.summary=if($status -eq 'unknown'){"$stamp 测试未完成或证据不足，请重新测试。"}
+                elseif($status -ne 'pass'){"$stamp 测试时观察到异常，请先核对连接和解析记录。"}
+                elseif($web){"$stamp 临时 Firefox 断开后网页失败，重连后恢复，未观察到对外发送。"}
+                else{"$stamp Windows DNS 跟踪未见测试域名，不能代表代理上游解析路径。"}
+            $check.evidence=@('按专用配置生成的独立测试窗口，24 小时内有效。')
+            $check.remediation='更改节点、代理模式或浏览器后请重新测试。'
+        }
+    }catch{return}
+}

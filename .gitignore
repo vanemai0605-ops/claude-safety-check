@@ -1,7 +1,11 @@
 claude-safety-check/state/
 claude-safety-check/backups/
+logs/
+**/__pycache__/
+*.pyc
 *.zip
 *.log
+*.wfw
+*.etl
 .DS_Store
 Thumbs.db
-

@@ -1,97 +1,94 @@
-# Claude 首次安心使用流程
+# 第一次使用 Claude 安心检查
 
-本流程面向在 Windows 和 Firefox 中使用 Claude 网页版的人。它帮助减少误配和不必要的数据暴露，但不保证账号结果，也不能代替 Claude 的现行条款与官方支持地区说明。
+适用于 Windows 上的 Firefox 网页版。先按仓库首页安装 Skill。下文命令都在包含 `SKILL.md` 的文件夹中运行。电脑已装旧版时，先看第 3 步的「保留已有配置」。
 
 ## 流程图
 
 ```mermaid
 flowchart TD
-    A[开始首次配置] --> B{实际所在地属于官方支持地区?}
-    B -- 否或不确定 --> X[停止登录并查阅 Claude 官方列表]
-    B -- 是 --> C[核对真实的系统时区、语言和键盘]
-    C --> D{Firefox 已从官方渠道安装?}
-    D -- 否 --> E[由用户下载并完成 Firefox 安装]
-    D -- 是 --> F[创建 ClaudeSafe 独立 Profile]
-    E --> F
-    F --> G[确认 DigiLink 端口与 fail-closed 代理]
-    G --> H{是否处理 IPv6?}
-    H --> I[解释影响后由用户决定 保留或关闭]
-    I --> J[运行离线安心检查]
-    J --> K{存在红灯?}
-    K -- 是 --> L[先处理明确问题再复查]
-    K -- 否 --> M[人工确认灰灯项目]
-    L --> J
-    M --> N{同意访问外部检测站?}
-    N -- 是 --> O[核对出口 IP DNS WebRTC]
-    N -- 否 --> P[保留未知状态]
-    O --> Q[打开 Claude 官方网站]
-    P --> Q
-    Q --> R[用户亲自完成登录和验证码]
-    R --> S[发送不含敏感信息的测试问题]
+    A{实际使用地区和账号符合官方要求吗} -->|不确定| B[先核实官方说明]
+    A -->|是| C[核对电脑时间 语言 键盘]
+    C --> D[安装官方 Firefox]
+    D --> E[确认 DigiLink 端口并配置专用入口]
+    E --> F{需要程序级断线保护吗}
+    F -->|需要| G[预演并核准防火墙范围]
+    G --> H[验证规则并要求入口检查]
+    F -->|不需要| I[保留未实测状态]
+    H --> J{是否调整 IPv6}
+    I --> J
+    J --> K[按选择处理后打开安心灯]
+    K --> L{启动条件是否通过}
+    L -->|否或未知| M[查详情 处理后复查]
+    M --> K
+    L -->|是| N[可选断线实测 恢复后复查]
+    N --> O[经同意在专用窗口检查出口 DNS 与 WebRTC]
+    O --> P{关键问题已解决吗}
+    P -->|否| M
+    P -->|是| Q[从专用入口打开官网并亲自登录]
 ```
 
-## 逐步说明
+## 1. 确认使用条件和电脑设置
 
-### 1. 先确认使用资格
+先查 [Claude 官方支持地区](https://support.claude.com/en/articles/8461763-where-can-i-access-claude)。有账号限制时先核实原因，使用官方支持渠道。Windows「设置 → 时间和语言」里核对日期、时间、时区、显示语言和键盘。以实际需求为准。检测网站的城市或时区估算可能与实际地点不同。
 
-查看 [Claude 官方维护的支持地区列表](https://support.claude.com/en/articles/8461763-where-can-i-access-claude)，以实际情况为准。不要用虚假位置、账单地址或身份资料制造一致性；不确定时停止登录。
+## 2. 安装并确认 Firefox
 
-### 2. 核对设备环境
+从 [Mozilla 官方网站](https://www.mozilla.org/firefox/windows/) 下载，核对文件来源后安装。以下示例使用常规桌面版安装路径。其他路径可在安装脚本加 `-FirefoxPath` 指定 Mozilla 签名的本地 `firefox.exe`。
 
-检查 Windows 的时区、显示语言、输入语言和键盘布局是否符合真实使用需要。此步骤是发现旧配置或混用，不是把电脑伪装成某个地区。
+## 3. 准备 ClaudeSafe
 
-### 3. 安装 Firefox
-
-只从 [Mozilla 官方网站](https://www.mozilla.org/firefox/windows/) 或 Microsoft Store 获取 Firefox。安装由用户亲自确认。skill 不下载来历不明的安装包，也不绕过系统安全提示。
-
-### 4. 创建 ClaudeSafe Profile
-
-关闭专用 Firefox 窗口，在 skill 的 `claude-safety-check` 目录中运行：
+在 DigiLink 中查看本机 HTTP 代理端口。下面以 `7892` 为例。先保存工作，关闭专用 Firefox 窗口。普通火狐的用户目录不要选作专用配置。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Install-ClaudeFirefox.ps1 -ProxyPort 7892
+.\scripts\Install-ClaudeFirefox.ps1 -ProxyPort 7892 -WhatIf
 ```
 
-该脚本创建独立 Profile 和 `Claude 安心使用` 快捷方式。它关闭该 Profile 的网页定位、WebRTC、摄像头、麦克风和通知默认权限，并固定使用指定的本地代理端口。它不会安装 Firefox，也不会登录 Claude。
+确认预演项后，去掉 `-WhatIf` 执行。脚本创建独立目录和「Claude 安心使用」桌面入口。模板固定本机 HTTP 与 HTTPS 代理，关闭直连回退、DNS 预取、WebRTC 和定位，默认拒绝摄像头、麦克风与通知。部分视频通话、内网域名、登录自动填充可能不可用。
 
-### 5. 核对 DigiLink 与断线保护
+**保留已有配置**。仅修复或升级旧入口时运行 `.\scripts\Install-ClaudeFirefox.ps1 -ShortcutOnly`。已部署 Firefox 规则并需要强制检查时加 `-RequireFirewall`。同名快捷方式指向其他程序时先查明原因。替换前的快捷方式副本位于 `%LOCALAPPDATA%\ClaudeSafety\ShortcutBackups`。完整安装会替换专用 `user.js`，原文件在旁边备份。还原前退出专用窗口，恢复原文件后再检查 `about:config` 中 Firefox 已保存的偏好。
 
-先确认 DigiLink 的实际本地端口；默认示例是 `7892`。端口不一致时重新运行配置脚本并传入正确端口。
+## 4. 确认正在使用哪个窗口
 
-配置存在、本地端口正在监听、以及真正断线后无法联网，是三个不同事实。断线测试必须先关闭 Claude，再用普通测试网页执行。不要在 Claude 正在生成内容时断开网络。
+在目标 Firefox 中按 Ctrl+L，输入 `about:support`，按回车。默认专用配置文件夹末尾为 `ClaudeSafe`。高级偏好页为 `about:config`，中间没有空格。可以将 `assets/firefox/check.html` 拖入该窗口，或退出专用窗口后运行 `.\scripts\Open-ClaudeSafe.ps1 -LocalCheck`。本地页只检查 WebRTC 接口，不探测公网。
 
-本版本不会自动结束 Firefox 进程；是否断线后停止联网需要实际验证。固定代理仅约束该 Profile 的相关请求，不能据此宣称整机或所有后台流量都受保护。
+## 5. 建立断线保护
 
-### 6. 决定是否关闭 IPv6
+专用配置会把网页域名交给本机代理，使用 `network.dns.disabled` 限制新解析。[Firefox 解析器实现](https://github.com/mozilla-firefox/firefox/blob/main/netwerk/dns/nsHostResolver.cpp)可用于核对相关偏好。缓存、数字 IP、代理自己的 DNS 和其他程序需分别判断。
 
-不要自动关闭整个 Windows 的 IPv6。先判断所用网络是否完整支持 IPv6、IPv6 是否经过预期出口，以及 DNS/WebRTC 是否可能绕行。只有在用户理解副作用并明确同意后，才修改 DigiLink 或网络适配器设置。
+需要程序级限制时先看[预演、部署和撤销](AUDIT-GUIDE.md)。同一 `firefox.exe` 下的普通浏览器也会受影响。规则不限制到单一回环端口。确认普通窗口的需求后再部署，并用 `-ShortcutOnly -RequireFirewall` 升级入口。桌面版另见[程序选择示例](../examples/claude-desktop-example.md)。
 
-### 7. 运行安心灯
+## 6. 选择是否调整 IPv6
 
-运行 `scripts/Show-ClaudeSafetyDashboard.ps1`。红灯是明确需要处理的项目；灰灯表示未知、人工未确认或不适用。网页用户的 Claude Code 灰灯通常是不适用，不妨碍网页登录。
+保留默认设置，或先查证当前出口是否符合需要再决定。调整 DigiLink 与修改 Windows 网卡的影响范围不同。工具不自动修改两者。配置变更后重新测试 IPv4、IPv6 和 DNS。
 
-### 8. 外部风险检测
+## 7. 打开安心灯
 
-公网出口、DNS 泄漏和 WebRTC 检测会向检测网站发起请求，因此不属于默认离线检查。仅在用户同意后打开可信检测页。单个网站的 IP 风险分数不是 Claude 官方结论，也不能保证账号结果。
+连接 DigiLink，双击「Claude 安心检查」。按住拖动区移动，双击或点「详情」打开完整界面。红灯先查原因，灰灯看缺少什么证据。仅人工核实过的项目才勾选。网页用户的 Claude Code 可以保持灰色。见[灯色、时效与记录位置](check-model.md)。
 
-### 9. 登录 Claude
+```powershell
+.\scripts\Open-ClaudeSafe.ps1 -DesktopEntry -CheckOnly
+```
 
-只打开 `https://claude.ai/`。密码、Google 登录、邮件链接、验证码、CAPTCHA、年龄确认和付款信息均由用户亲自操作。助手不得读取、记录或代填这些信息。
+这条命令只检查启动条件，不打开网站。检查失败时先核对入口、程序签名、偏好冲突、监听程序及规则。已有窗口需要手动切回。安心灯发现端口异常时提醒，不强制退出应用。
 
-### 10. 第一次测试
+## 8. 可选的真实断线测试
 
-先发送无个人、财务、医疗、工作机密或账号信息的问题，例如：
+仅在已配置 Firefox 防火墙、DigiLink 已连接且有带 tkinter 的 Python 3.10 或以上版本时使用。请先保存工作，关闭 Claude 页面。其他应用可能短暂中断网络。预检不打开网站。
 
-> 请用三句话解释浏览器 Profile 的作用，不要推断我的设备信息。
+```powershell
+.\scripts\Test-ClaudeSafeDisconnect.ps1 -Preview
+```
 
-上传文件、启用连接器或授权外部服务前，先明确哪些内容会被 Claude 接收。
+在完整界面点「断线实测」，按提示确认后只给采样器临时管理员权限。独立 Firefox 会访问 `example.com`、`example.org` 及子域名，可能跟随网站重定向。等待提示，保持 Wi-Fi 或网线连接，手动断开 DigiLink，再按提示立即重连。提示卡住时优先重连。测试不会自行切换代理或登录账号。
 
-## 日常顺序
+短时系统级跟踪可能涉及其他程序的 DNS 和网络活动。脚本尝试清除原始记录，只保留本机结论。拒绝、取消、超时、监测证据不足时不能判为通过。该实测覆盖代理端口关闭，上游中断但端口仍在的情况须另外验证。详见[验收步骤](AUDIT-GUIDE.md)。
 
-1. 先启动并确认需要的网络环境。
-2. 查看安心灯；先处理红灯，理解灰灯。
-3. 从 `Claude 安心使用` 快捷方式打开专用 Firefox。
-4. 只输入确实准备交给 Claude 的内容。
-5. 用完先关闭 Claude 标签页和专用 Firefox，再改变网络连接。
-6. Firefox、Windows、DigiLink 或防火墙更新后重新检查。
+## 9. 可选的第三方检测
 
+若同意向第三方发出请求，可在同一个专用窗口查看 [Claude AI IP 检测页](https://ip.net.coffee/claude/)。分别核对出口、DNS 和 WebRTC。地区库冲突、IPv6 提醒或第三方分数都不能单独判断账号是否可用。保留未测项目为灰色。切换节点后撤销旧确认，重新检测。
+
+## 10. 登录和日常使用
+
+处理红灯和关键未知项，确认满足使用条件。双击「Claude 安心使用」打开专用窗口，核对 [Claude 官网](https://claude.ai/) 域名。本人完成密码、邮件、验证码和付款。先试一句不含隐私的问题。上传文件和启用连接器前核对授权范围。
+
+日常先连接 DigiLink，再检查安心灯，最后打开专用入口。用完先关 Claude 页面，再更改网络。程序、代理模式、节点、系统或规则更新后复查。

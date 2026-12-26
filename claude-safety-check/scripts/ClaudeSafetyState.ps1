@@ -1,0 +1,191 @@
+﻿#Requires -Version 5.1
+# Shared report logic. Dot-sourcing this file and counting checks do not access disk.
+function Update-ClaudeSafetyReport {
+    param([Parameter(Mandatory)]$Report)
+    $counts=[ordered]@{pass=0;confirmed=0;review=0;risk=0;unknown=0;info=0;na=0;manual=0;indeterminate=0;blocking=0}
+    foreach($check in $Report.checks){
+        if($check.automated -isnot [bool] -or $check.status -notin 'pass','review','risk','unknown','info','na'){
+            throw 'Invalid safety report item.'
+        }
+        if(-not $check.automated -and $check.status -eq 'pass'){
+            $counts.confirmed++
+        }else{
+            $counts[$check.status]++
+        }
+        if($check.status -eq 'unknown'){
+            if($check.automated){$counts.indeterminate++}else{$counts.manual++}
+            if($check.blocking){$counts.blocking++}
+        }
+    }
+    $overall=if($counts.risk){'risk'}elseif($counts.review){'review'}elseif($counts.unknown){'unknown'}elseif($counts.pass+$counts.confirmed){'pass'}else{'info'}
+    $readiness=if($counts.risk -or $counts.review -or $counts.blocking){'hold'}elseif($counts.unknown -or $overall -eq 'info'){'incomplete'}else{'proceed-with-limits'}
+    if($Report -is [Collections.IDictionary]){
+        $Report.counts=$counts; $Report.overall=$overall; $Report.readiness=$readiness
+    }else{
+        $Report | Add-Member -NotePropertyMembers @{counts=$counts;overall=$overall;readiness=$readiness} -Force
+    }
+}
+
+function Get-LampStatus($items){
+    if(@($items | Where-Object {$_.status -in 'risk','review'}).Count){return 'risk'}
+    if(@($items | Where-Object {$_.status -notin 'pass','info','na'}).Count){return 'unknown'}
+    if(@($items | Where-Object status -eq 'pass').Count){return 'pass'}
+    return 'unknown'
+}
+
+function Get-ClaudeConfirmationLifetime($check){
+    if($check.id -in 'dns-disconnect-test','kill-switch','public-egress'){return 86400}
+    return 2592000
+}
+
+function Test-ClaudeConfirmationEligible($Report,$Check){
+    return (
+        $Report.profileId -is [string] -and $Report.profileId -match '\A[0-9a-f]{64}\z' -and
+        $Check.id -is [string] -and $Check.id -match '\A[a-z0-9-]{1,64}\z' -and
+        $Check.automated -is [bool] -and -not $Check.automated -and
+        $Check.status -in 'unknown','pass' -and
+        $Check.confirmationKey -is [string] -and $Check.confirmationKey -match '\A[0-9a-f]{64}\z'
+    )
+}
+
+function New-ClaudeConfirmationState {
+    return @{profileId='';entries=@{};dirty=$false;invalid=$false;expired=$false}
+}
+
+function Read-ClaudeConfirmationState([string]$Path){
+    $state=New-ClaudeConfirmationState
+    if(-not [IO.File]::Exists($Path)){return $state}
+    try{
+        $file=Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if($file.Length -gt 32768 -or $file.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Invalid state file.'}
+        $raw=[IO.File]::ReadAllText($Path)
+        if(-not $raw.TrimStart().StartsWith('{')){throw 'Invalid confirmation state.'}
+        $saved=ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+        if($saved.version -isnot [int] -and $saved.version -isnot [long]){throw 'Unsupported version.'}
+        if($saved.version -ne 2 -or $saved.profileId -isnot [string] -or
+            $saved.profileId -notmatch '\A[0-9a-f]{64}\z' -or $saved.entries -isnot [array]){throw 'Unsupported confirmation state.'}
+        $state.profileId=$saved.profileId
+        foreach($entry in $saved.entries){
+            if($entry.id -isnot [string] -or $entry.id -notmatch '\A[a-z0-9-]{1,64}\z' -or
+               $entry.key -isnot [string] -or $entry.key -notmatch '\A[0-9a-f]{64}\z' -or
+               ($entry.utc -isnot [int64] -and $entry.utc -isnot [int]) -or
+               $entry.utc -lt 1 -or $state.entries.ContainsKey($entry.id)){throw 'Malformed confirmation.'}
+            $state.entries[$entry.id]=@{id=$entry.id;key=$entry.key;utc=[long]$entry.utc}
+        }
+    }catch{
+        $state=New-ClaudeConfirmationState
+        $state.invalid=$true
+    }
+    return $state
+}
+
+function Write-ClaudePrivateState([string]$Path,$Data){
+    $dir=[IO.Path]::GetDirectoryName($Path)
+    $null=[IO.Directory]::CreateDirectory($dir)
+    foreach($folder in $dir,([IO.Path]::GetDirectoryName($dir))){
+        if([IO.File]::GetAttributes($folder) -band [IO.FileAttributes]::ReparsePoint){throw 'Invalid state location.'}
+    }
+    $temp=Join-Path $dir ('check-'+[guid]::NewGuid().ToString('N')+'.tmp')
+    $stream=[IO.File]::Open($temp,'CreateNew','Write','None')
+    try{
+        try{
+            $bytes=[Text.Encoding]::UTF8.GetBytes(($Data | ConvertTo-Json -Depth 5 -Compress))
+            $stream.Write($bytes,0,$bytes.Length)
+        }finally{$stream.Dispose()}
+        if([IO.File]::Exists($Path)){
+            if([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint){throw 'Invalid state file.'}
+            [IO.File]::Replace($temp,$Path,[NullString]::Value)
+        }else{[IO.File]::Move($temp,$Path)}
+    }finally{if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}}
+}
+
+function Save-ClaudeConfirmationState([string]$Path,$State){
+    if(-not $State.dirty){return}
+    if($State.profileId -notmatch '\A[0-9a-f]{64}\z'){throw 'No confirmation profile.'}
+    Write-ClaudePrivateState $Path ([ordered]@{version=2;profileId=$State.profileId;entries=@($State.entries.Values)})
+    $State.dirty=$false; $State.invalid=$false
+}
+
+function Add-ClaudeLampHistory {
+    param($State,[string]$Signature,[long]$Now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+    if($Signature -cnotmatch '\A[GRU]{7}\z'){throw 'Invalid lamp signature.'}
+    if($State.history.Count -and $State.history[0].lamps -ceq $Signature){return $false}
+    $State.history=@(@{utc=$Now;lamps=$Signature})+@($State.history | Select-Object -First 29)
+    return $true
+}
+
+function Read-ClaudeLightPreferences([string]$Path){
+    $ui=@{compact=$false;history=@();left=$null;top=$null}
+    if(-not [IO.File]::Exists($Path)){return $ui}
+    try{
+        $file=Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if($file.Length -gt 16384 -or $file.Attributes -band [IO.FileAttributes]::ReparsePoint){return $ui}
+        $data=[IO.File]::ReadAllText($Path) | ConvertFrom-Json -ErrorAction Stop
+        if($data.compact -is [bool]){$ui.compact=$data.compact}
+        foreach($coord in 'left','top'){
+            if($null -ne $data.$coord -and [Math]::Abs([double]$data.$coord) -lt 100000){$ui[$coord]=[int]$data.$coord}
+        }
+        foreach($row in @($data.history | Select-Object -First 30)){
+            if($row.lamps -is [string] -and $row.lamps -cmatch '\A[GRU]{7}\z' -and
+                [long]$row.utc -gt 0 -and [long]$row.utc -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()){
+                $ui.history+=@{utc=[long]$row.utc;lamps=$row.lamps}
+            }
+        }
+    }catch{}
+    return $ui
+}
+
+function Get-ClaudeLightBounds {
+    param([array]$Screens,$Preferences,[double]$Width,[double]$Height)
+    $screen=$Screens[0]
+    if($null -eq $Preferences.left -or $null -eq $Preferences.top){
+        $x=$screen.Right-$Width-24; $y=$screen.Bottom-$Height-24
+    }else{
+        $x=[double]$Preferences.left; $y=[double]$Preferences.top
+        foreach($area in $Screens){
+            if($x -ge $area.Left -and $x -lt $area.Right -and $y -ge $area.Top -and $y -lt $area.Bottom){$screen=$area;break}
+        }
+    }
+    return @{
+        left=[math]::Max([double]$screen.Left,[math]::Min($x,([double]$screen.Right-$Width)))
+        top=[math]::Max([double]$screen.Top,[math]::Min($y,([double]$screen.Bottom-$Height)))
+    }
+}
+
+function Sync-ClaudeSafetyConfirmations {
+    param($Report,$State,[long]$Now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+    if($Report.profileId -isnot [string] -or $Report.profileId -notmatch '\A[0-9a-f]{64}\z'){throw 'Invalid safety profile.'}
+    if($State.profileId -ne $Report.profileId){
+        if($State.entries.Count){$State.dirty=$true; $State.expired=$true; $State.entries.Clear()}
+        $State.profileId=$Report.profileId
+    }
+    $accepted=@{}
+    foreach($check in $Report.checks){
+        # A manual check must never turn a machine finding into a pass.
+        if($check.automated -or $check.status -notin 'pass','unknown'){continue}
+        $check.status='unknown'
+        $record=$State.entries[$check.id]
+        if($record -and (Test-ClaudeConfirmationEligible $Report $check) -and $record.key -eq $check.confirmationKey -and
+           $record.utc -le $Now -and ($Now-$record.utc) -lt (Get-ClaudeConfirmationLifetime $check)){
+            $accepted[$check.id]=$true
+            $check.status='pass'
+        }
+    }
+    foreach($id in @($State.entries.Keys)){
+        if(-not $accepted.ContainsKey($id)){
+            $State.entries.Remove($id); $State.dirty=$true; $State.expired=$true
+        }
+    }
+    Update-ClaudeSafetyReport -Report $Report
+}
+
+function Set-ClaudeSafetyConfirmation {
+    param($Report,$State,$Check,[bool]$Confirmed,[long]$Now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+    if($State.profileId -ne $Report.profileId -or -not (Test-ClaudeConfirmationEligible $Report $Check) -or
+       -not @($Report.checks | Where-Object { [object]::ReferenceEquals($_,$Check) }).Count){throw 'Stale confirmation target.'}
+    if($Confirmed){
+        $State.entries[$Check.id]=@{id=$Check.id;key=$Check.confirmationKey;utc=$Now}
+    }else{$State.entries.Remove($Check.id)}
+    $State.dirty=$true
+    Sync-ClaudeSafetyConfirmations -Report $Report -State $State -Now $Now
+}

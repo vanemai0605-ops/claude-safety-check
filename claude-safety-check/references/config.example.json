@@ -4,10 +4,14 @@
     "languages": []
   },
   "firefox": {
-    "dedicatedProfileNamePattern": "claude|private"
+    "profilePath": null,
+    "firefoxPath": null
+  },
+  "firewall": {
+    "appIds": [],
+    "executablePaths": []
   },
   "claudeCode": {
     "activityLookbackDays": 7
   }
 }
-

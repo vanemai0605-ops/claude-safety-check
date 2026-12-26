@@ -1,48 +1,51 @@
-# Check model
+# 如何读懂安心灯
 
-The dashboard is an evidence-oriented checklist, not an account-risk score. Its statuses mean:
+在 Skill 目录中运行 `.\scripts\Collect-ClaudeSafety.ps1` 做一次离线检查，运行 `.\scripts\Show-ClaudeSafetyDashboard.ps1` 打开安心灯。两者都不会自动登录、断开 DigiLink、更改防火墙或查询公网 IP。悬浮窗可以拖动，点灯进入完整界面，再打开对应类别查看证据。检查超时、失败或结果过期时，请先重新检查。
 
-| Status | Meaning |
+## 灯色和总览
+
+| 灯色 | 依据 | 下一步 |
+| --- | --- | --- |
+| 红 | 有明确风险 `risk` 或需要复核 `review` | 优先查看冲突、范围和修复建议 |
+| 灰 | 仍有未知 `unknown`，或整类只有说明 `info`、不适用 `na`、没有可用证据 | 查看缺少的证据。可保留灰色 |
+| 绿 | 至少一项通过，且没有红色或未知项 | 分清自动检查、实测和人工确认，留意检查范围 |
+
+无需追求七灯全绿。例如只使用网页时，Claude Code 可能整类不适用。总览 `overall` 优先显示风险、复核、未知，再显示通过或仅有说明。`readiness` 用于安排处理顺序。
+
+- `hold` 表示存在风险、待复核项，或关键检查还无法判断。先查明原因。
+- `incomplete` 表示仍有未知项或缺少通过依据。打开详情补充证据。
+- `proceed-with-limits` 表示所列检查未发现阻断项并有通过依据。仍需确认实际使用条件，不能据此推断账号资格或未来网络行为。
+
+## 七类检查
+
+| 类别 | 检查内容和边界 |
 | --- | --- |
-| `pass` | Observed value matched an explicit safe condition or user expectation. |
-| `review` | Evidence exists, but human intent or context is required. |
-| `risk` | Observed value conflicts with an explicit expectation or exposes a concrete configuration concern. |
-| `unknown` | The collector cannot safely or reliably test this item. |
-| `info` | A value was inventoried, but it is not itself a pass/fail safety condition. |
-| `na` | The feature is not present or does not apply to the detected environment. |
+| 账号与付款 | 用户自行核对账号、实际使用地区和付款资料。工具不读取账号或账单，不收集验证码 |
+| 设备环境 | 盘点时区、语言和键盘布局。只有指定期望值才比较相应设置。按实际需求选择，勿根据 IP 估算地点修改设备 |
+| 浏览器隔离 | 核对独立目录、启动入口、配置占用情况与 WebRTC 偏好。目录锁不能识别前台标签页。用专用窗口的 `about:support` 核对配置路径。本机诊断页只检查页面可用的接口 |
+| 网络链路 | 分开检查代理与 DNS 设置、监听进程、接口、路由、Firefox 连接、防火墙和 5157 事件。公网出口、网页断线、DNS 断线需独立证据。见[验收说明](AUDIT-GUIDE.md) |
+| 隐私权限 | 盘点 Windows 定位同意状态，核对专用 Firefox 定位、摄像头、麦克风和通知默认值。还要单独查看旧站点授权。允许访问不能证明实际使用 |
+| Claude Code | 统计用户和当前工作目录中的授权规则，限量解析本机近期工具活动，显示分类计数。授权、执行和数据传输需分别判断。记录读取不完整保留未知 |
+| 第三方内容 | 自行核对连接器、插件、外部 API 的授权范围和实际任务。无需上传授权内容或对话 |
 
-`automated=false` means the local collector deliberately did not test the item. The dashboard may provide a reversible checkbox so the user can record a completed human review. Such a result is labelled `人工确认`, stored only in the local `state` directory, and must never be presented as an automatic test.
+## 什么时候可以勾选
 
-## Coverage
+只在详情里给**已经完成核对**且允许人工确认的项目打勾。取消勾选可撤回。自动检查失败、读取异常或实测异常都不能靠勾选消除。CLI 采集结果和界面显示可能不同，界面另行加载有效的人工记录。`counts.pass` 与 `counts.confirmed` 分别统计通过和人工确认。
 
-- **Account and payment:** locally unverifiable. Do not log in, scrape account pages, or copy sensitive values merely to satisfy the checker.
-- **Language and timezone:** inventory automatically; compare only when the user supplies expectations.
-- **Device and Firefox isolation:** detect profiles and the default-browser handler. A profile name is only a hint; it does not prove exclusive use.
-- **Network:** inventory routes, DNS, Windows/PAC/WinHTTP/environment proxies, the proxy configured in ClaudeSafe, its matching local listener, relevant processes, and outbound firewall rules. Automatic checks stay offline. A listener proves only that a local proxy process is running; it does not prove the public exit or tunnel health.
-- **Disconnect protection:** manual by default. Do not automate disconnects or firewall changes as part of an audit.
-- **WebRTC and location:** inspect Firefox preference files and Windows location consent. Site-specific Firefox permissions remain manual when they cannot be read reliably.
-- **Claude Code:** summarize permission configuration and recent tool names/counts without copying prompts, command arguments, file contents, or tool results.
-- **Third-party connectors:** locally unverifiable unless the relevant service provides a trustworthy local permission inventory. Do not send connector contents to the model for checking.
+- **公网出口**应在目标窗口中经同意单独验证。查询服务会收到请求。切换节点或代理模式后主动撤回旧确认，工具无法识别所有上游切换。
+- **网页断线**需验证断开前能用、断开时普通新页面失败、恢复后再能用，并检查非回环网络活动。**DNS 断线**还需使用全新域名核对解析路径。只有报错截图时保留灰色。完整测试另见[操作说明](AUDIT-GUIDE.md)。
+- 网络人工确认有效期为 24 小时，其他人工确认为 30 天。记录关联用户、专用目录和程序路径。网络确认还关联可观测的代理进程、浏览器配置、路由、接口、DNS 和防火墙规则。关键数据不完整时无法确认。环境变化、未来时间、过期或无效记录不能作为通过依据。换账号或调整授权后主动重新核对。
+- 单独运行的断线测试结果使用 `source=probe`，仅在当前环境吻合且未满 24 小时时复用。日常刷新只读取结果。网页与 DNS 分开判断，证据不足不会补成绿灯。
 
-## Overall status
+## 配置与本机记录
 
-`risk` wins over `review`, which wins over `unknown`, which wins over `pass`. `info` and `na` do not improve the overall result. The overall value is a triage signal, not a probability and not a guarantee.
+将 [config.example.json](config.example.json) 复制到仓库外的私人目录，按需填写，使用 `-ConfigPath` 传给采集脚本或安心灯。保留默认值即可使用现有专用入口。路径须为本机绝对路径，JSON 中每个反斜杠写两次。
 
-The report also exposes a practical `readiness` value. `hold` means at least one local `risk` or `review` item should be handled before opening Claude. `proceed-with-limits` means no local blocker was detected, while manual and external checks may still remain. It is not an account-safety guarantee.
+| 字段 | 用法 |
+| --- | --- |
+| `expected.timeZoneId`、`expected.languages` | Windows 时区 ID 与可接受的语言标签列表。留空只盘点 |
+| `firefox.profilePath`、`firefox.firefoxPath` | 可选的专用目录与 Firefox 程序完整路径。默认 `null`，不靠配置名称猜测 |
+| `firewall.appIds`、`firewall.executablePaths` | 默认检查 `Firefox` 组和专用入口指向的程序。明确配置组或路径后，将对应防火墙检查列为必需。需要同时检查桌面版时一并列出 Firefox 组和桌面组。入口要求 `Firefox` 时不能用其他组代替 |
+| `claudeCode.activityLookbackDays` | 近期工具活动统计天数，1 至 365，默认 7 |
 
-For category cards, any unconfirmed manual or unknown item prevents an all-clear label. Use “still needs verification” rather than “no action needed.” Keep raw process IDs and long rule listings in technical evidence; the overview should show compact counts.
-
-## Floating lights
-
-The compact always-on-top window maps each category to one lamp:
-
-- Green: at least one explicit automatic `pass` or a recorded `人工确认`, with no remaining `risk`, `review`, `unknown`, or unconfirmed manual item in that category.
-- Red: at least one `risk` or `review` item.
-- Gray: any unknown or unconfirmed manual item, an informational-only category, or a category that is not applicable.
-
-Green means “supported by an automatic check or an explicitly labelled human confirmation,” not a guarantee of account safety. Clicking a lamp opens the complete dashboard; item evidence remains in the detail view.
-
-## Safe remediation boundary
-
-The collector is read-only. Recommended changes can affect connectivity or access. Before applying any change, identify the exact setting, explain impact and rollback, obtain authorization, and verify the result. Never change billing identity or location data to create artificial consistency.
-
+`%LOCALAPPDATA%\ClaudeSafety` 下的 `Confirmations\current.json` 保存人工记录，`Light\preferences.json` 保存窗口偏好和最近最多 30 次灯色变化，`Tests\last-disconnect.json` 保存最近实测摘要。旧版确认需重新核对。仅在需要时用 `-OutputPath` 导出报告，选择新的本地 `.json` 路径，已有文件不会被覆盖，`-Json` 输出含本地绑定信息，供程序内部使用。配置、日志、实测、报告和备份都保留在本机，勿上传仓库或原样分享。
