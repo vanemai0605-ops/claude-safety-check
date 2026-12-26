@@ -43,9 +43,10 @@ function Read-RunResult([string]$Name) {
 
 function Write-GuideNotice([string]$Message,[switch]$Problem) {
     if($FromDashboard){
-        Add-Type -AssemblyName PresentationFramework
-        $icon=if($Problem){'Warning'}else{'Information'}
-        [void][Windows.MessageBox]::Show($Message,'ClaudeSafe · 断线实测','OK',$icon)
+        # Do not leave the dashboard locked on a hidden, unbounded dialog.
+        $icon=if($Problem){48}else{64}
+        $popup=New-Object -ComObject WScript.Shell
+        [void]$popup.Popup($Message,15,'ClaudeSafe · 断线实测',($icon -bor 4096 -bor 65536))
     }else{Write-Output $Message}
 }
 
@@ -94,8 +95,15 @@ try{
     if(-not $monitor.WaitForExit(165000)){throw '监测未按时结束，请恢复 DigiLink 并查看系统跟踪状态。本次无法确认。'}
     if($monitor.ExitCode -eq 2){throw '请恢复 DigiLink。跟踪未能停止或原始文件未清理，请检查 ProgramData 下的 ClaudeSafeDns 目录和同名跟踪会话。'}
     if($monitor.ExitCode -ne 0){throw '采样器未正常启动或运行，无法确认。请保持 DigiLink 连接。'}
-    $sample=Read-RunResult 'probe.json'
     $audit=Read-RunResult 'trace-result.json'
+    if($audit.status -eq 'starting-failed'){
+        $pending | Add-Member -NotePropertyName issue -NotePropertyValue (Get-ClaudeProbeIssue $null $audit)
+        Save-ClaudeProbeFindings $before.Report $pending
+        Write-GuideNotice (Get-ClaudeProbeIssueText $pending.issue) -Problem
+        if(-not $FromDashboard){$pending}
+        return
+    }
+    $sample=Read-RunResult 'probe.json'
     $assessment=Get-ClaudeProbeAssessment $sample $audit
     $after=Get-DisconnectContext
     if($after.Report.probeBinding -ne $before.Report.probeBinding -or $after.Firefox -ne $before.Firefox){
@@ -104,7 +112,10 @@ try{
     Save-ClaudeProbeFindings $after.Report $assessment
     $labels=@{pass='本次通过';risk='风险';review='需核对';unknown='证据不足'}
     $problem=$assessment.web -ne 'pass' -or $assessment.dns -ne 'pass'
-    Write-GuideNotice "临时 Firefox 网页断线测试 $($labels[$assessment.web])。Windows DNS 采样 $($labels[$assessment.dns])。请确认 DigiLink 已恢复。结果仅对应本次测试环境。" -Problem:$problem
+    $notice="临时 Firefox 网页断线测试 $($labels[$assessment.web])。Windows DNS 采样 $($labels[$assessment.dns])。"
+    $reason=Get-ClaudeProbeIssueText $assessment.issue
+    if($reason){$notice+=$reason}else{$notice+='请确认 DigiLink 已恢复。结果仅对应本次测试环境。'}
+    Write-GuideNotice $notice -Problem:$problem
     if(-not $FromDashboard){$assessment}
 }catch{
     if(-not $FromDashboard){throw}

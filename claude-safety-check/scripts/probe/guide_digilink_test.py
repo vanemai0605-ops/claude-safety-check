@@ -65,6 +65,36 @@ def after(step,value):
     if step=="down_dns":
         status("请重新连接 DigiLink","断线采样已结束。请点 DigiLink 的连接按钮。\n本窗口会自动复查恢复后的网页。","#6ee7bd")
 
+def explain_failure():
+    steps=p.result["steps"]
+    reason=p.result.get("cancel")
+    if reason=="trace-not-started":
+        heading="Windows 事件记录启动失败" if (p.ROOT/"trace-result.json").exists() else "等待 Windows 事件记录超时"
+        return heading,"尚未开始断线测试，请保持 DigiLink 连接。\n请核对管理员授权和诊断脚本版本，再从安心灯重试。"
+    if reason=="baseline":
+        heading="断开前访问测试页超时" if steps.get("before")=="timeout" else "断开前测试页无法访问"
+        return heading,"请先保持 DigiLink 连接，确认 Firefox 能访问 example.com，再重试。"
+    messages={
+        "not-started":("等待开始超时","3 分钟内未点击开始。请准备好后重新打开测试。"),
+        "closed-by-user":("测试已取消","未完成本轮验证。准备好后可从安心灯重新开始。"),
+        "no-listener-at-start":(f"未检测到 DigiLink 端口 {p.PORT}",f"请连接 DigiLink，核对本地端口是否为 {p.PORT}，再重试。"),
+        "no-confirmed-port-closure":("未确认代理端口关闭",f"未能连续确认 {p.PORT} 已关闭。请核对端口，按提示断开 DigiLink，保持 Wi-Fi 开启。"),
+        "port-reopened-early":("代理端口提前恢复","断线采样尚未结束。下次请等到提示重连，超过 10 秒请直接恢复连接。"),
+        "reconnect-not-observed":("等待 DigiLink 重连超时",f"未能及时确认端口 {p.PORT} 恢复，无法复查网页。请检查连接后重试。"),
+        "invalid-step-order":("测试页重复加载或顺序异常","本轮结果已作废。请重新测试，期间不要刷新测试页。"),
+    }
+    if reason in messages:
+        return messages[reason]
+    if steps.get("after") in ("failed","unexpected","timeout"):
+        heading="重连后访问测试页超时" if steps["after"]=="timeout" else "重连后测试页仍无法访问"
+        return heading,"代理端口已恢复，但未确认网页恢复。请检查 DigiLink 连接并重试。"
+    for key,label in (("down_site","断线网页测试"),("down_dns","断线 DNS 测试")):
+        if steps.get(key) in ("timeout","unexpected"):
+            return label+("超时" if steps[key]=="timeout" else "结果异常"),"未能确认请求被阻止。请在网络稳定后重新测试。"
+    if p.result.get("incomplete"):
+        return "Firefox 测试未完成","临时浏览器测试遇到错误。请检查 Firefox 安装和本机诊断权限后重试。"
+    return "测试记录不完整","无法核实全部步骤。请确认 DigiLink 已连接，再从安心灯重试。"
+
 def worker():
     global end_time
     try:
@@ -96,14 +126,19 @@ def worker():
         if shutdown.is_set(): stop("closed-by-user")
         p.finish()
         good=p.result["steps"]==dict(before="response",down_site="failed",down_dns="failed",after="response")
-        if not listening():
-            status("请立即重新连接 DigiLink","测试已结束。请回到 DigiLink 点击连接。\n本窗口可关闭。","#ffcf82")
-        elif good and not p.result.get("incomplete") and not p.result.get("cancel") and all(p.result.get(k) for k in ("actualPortClosed","down_siteClosed","down_dnsClosed","portReopened")):
+        online=listening()
+        if online and good and not p.result.get("incomplete") and not p.result.get("cancel") and all(p.result.get(k) for k in ("actualPortClosed","down_siteClosed","down_dnsClosed","portReopened")):
             status("网络已恢复，网页测试完成","断线时测试页加载失败，重连后恢复。\n正在核对记录，最终结果请查看安心灯。","#6ee7bd")
-        elif p.result["steps"].get("down_site")=="response":
-            status("断开后仍收到网页响应","请保持 DigiLink 连接，等待核对记录。","#ffaf96")
         else:
-            status("未完成全部步骤","请确认 DigiLink 已连接。\n本轮不算通过，可关闭此窗口。","#ffcf82")
+            if any(p.result["steps"].get(k)=="response" and p.result.get(k+"Closed") for k in ("down_site","down_dns")):
+                heading,detail,tone="断开后仍收到网页响应","请暂停使用受保护网页，先在安心灯核对断线保护。","#ffaf96"
+            else:
+                heading,detail=explain_failure()
+                tone="#ffcf82"
+            if not online:
+                detail=heading+"。\n"+detail
+                heading="请立即重新连接 DigiLink"
+            status(heading,detail,tone)
         completed.set()
 
 root=tk.Tk()

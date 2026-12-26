@@ -4,8 +4,48 @@ function Get-ClaudeProbePath {
     return [IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'),'ClaudeSafety','Tests','last-disconnect.json')
 }
 
+# Use fixed messages and never surface raw ETW diagnostics, paths or event data.
+function Get-ClaudeProbeIssue($Probe,$Trace){
+    if($Trace.status -eq 'starting-failed'){
+        switch([string]$Trace.startCode){
+            '-2147024809' {return 'trace-arguments'}
+            '-2147024891' {return 'trace-access'}
+            default {return 'trace-start'}
+        }
+    }
+    if($Probe.cancel -eq 'trace-not-started'){return 'trace-start'}
+    if($Trace.timeout -eq $true){return 'trace-timeout'}
+    if($Probe.cancel -eq 'baseline' -or $Probe.steps.before -in 'timeout','failed'){return 'baseline'}
+    if($Probe.cancel -eq 'no-confirmed-port-closure'){return 'still-listening'}
+    if($Probe.cancel -eq 'port-reopened-early'){return 'reopened-early'}
+    if($Probe.cancel -eq 'reconnect-not-observed' -or $Probe.steps.after -in 'timeout','failed'){return 'recovery'}
+    if($Probe.cancel){return 'cancelled'}
+    if($Probe.incomplete){return 'browser'}
+    if($Trace.status -ne 'complete' -or $Trace.nearLimit -or $Trace.decodeErrors){return 'trace-incomplete'}
+    if($Probe.steps.down_site -eq 'timeout' -or $Probe.steps.down_dns -eq 'timeout'){return 'web-timeout'}
+    return ''
+}
+
+function Get-ClaudeProbeIssueText([string]$Issue) {
+    switch($Issue){
+        'trace-arguments' {return 'Windows 拒绝了采样参数。请更新安心灯后重试，保持 DigiLink 连接。'}
+        'trace-access' {return 'Windows 拒绝了采样权限。请保持 DigiLink 连接，检查管理员授权和系统策略。'}
+        'trace-start' {return 'Windows 事件采样未启动，尚未测试网页和 DNS。请保持 DigiLink 连接，核对管理员授权。'}
+        'trace-timeout' {return '等待测试完成超时，请先恢复 DigiLink 再重试。'}
+        'baseline' {return '断开前未能访问测试页，请保持 DigiLink 连接，检查示例网站是否可访问。'}
+        'still-listening' {return '未确认本地代理端口关闭。请核对 DigiLink 的断开方式。'}
+        'reopened-early' {return '采样结束前代理已恢复，本轮无法判断。'}
+        'recovery' {return '未确认重连后能恢复访问。请先检查 DigiLink。'}
+        'cancelled' {return '本轮取消或步骤顺序异常。请确认 DigiLink 已恢复。'}
+        'browser' {return '临时 Firefox 未跑完测试。请确认 DigiLink 已恢复。'}
+        'web-timeout' {return '断线时测试请求超时，无法确认是否被阻止。'}
+        'trace-incomplete' {return 'Windows 事件记录不完整，本轮无法验证。'}
+        default {return ''}
+    }
+}
+
 function Get-ClaudeProbeAssessment($Probe,$Trace) {
-    $state=[ordered]@{web='unknown';dns='unknown';traceOk=$false;remote=0;dnsEvents=0;responded=$false}
+    $state=[ordered]@{issue=(Get-ClaudeProbeIssue $Probe $Trace);web='unknown';dns='unknown';traceOk=$false;remote=0;dnsEvents=0;responded=$false}
     if($null -eq $Probe){return [pscustomobject]$state}
     $closed=($Probe.actualPortClosed -is [bool] -and $Probe.actualPortClosed)
     $state.responded=[bool]($closed -and (($Probe.steps.down_site -eq 'response' -and $Probe.down_siteClosed -eq $true) -or
@@ -78,6 +118,7 @@ function Save-ClaudeProbeFindings($Report,$Assessment,[string]$Path=(Get-ClaudeP
     $record=[ordered]@{
         schema=1; utc=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); profile=$Report.profileId
         webKey=$kill[0].confirmationKey;dnsKey=$dns[0].confirmationKey
+        issue=if($Assessment.issue -is [string] -and (Get-ClaudeProbeIssueText $Assessment.issue)){$Assessment.issue}else{''}
         web=$Assessment.web;dns=$Assessment.dns;traceOk=$Assessment.traceOk
     }
     $dir=[IO.Path]::GetDirectoryName($Path)
@@ -88,7 +129,17 @@ function Save-ClaudeProbeFindings($Report,$Assessment,[string]$Path=(Get-ClaudeP
     $temp=Join-Path $dir ([guid]::NewGuid().ToString('N')+'.tmp')
     try{
         $record|ConvertTo-Json -Compress|Out-File -LiteralPath $temp -Encoding ascii -NoClobber
-        if([IO.File]::Exists($Path)){[IO.File]::Replace($temp,$Path,[NullString]::Value)}else{[IO.File]::Move($temp,$Path)}
+        if([IO.File]::Exists($Path)){
+            # A reader or indexer may briefly hold the file during refresh.
+            for($attempt=1; $attempt -le 4; $attempt++){
+                if([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint){throw '实测结果路径异常。'}
+                try{[IO.File]::Replace($temp,$Path,[NullString]::Value);break}
+                catch [IO.IOException]{
+                    if($attempt -eq 4 -or -not [IO.File]::Exists($temp)){throw}
+                    Start-Sleep -Milliseconds (100*$attempt)
+                }
+            }
+        }else{[IO.File]::Move($temp,$Path)}
     }finally{if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}}
 }
 
@@ -105,6 +156,7 @@ function Set-ClaudeProbeFindings($Report,[string]$Path=(Get-ClaudeProbePath)) {
         if($r.schema -ne 1 -or $r.profile -ne $Report.profileId -or $r.utc -is [array]){return}
         $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         if([long]$r.utc -gt $now -or $now-[long]$r.utc -ge 86400){return}
+        $message=if($r.issue -is [string]){Get-ClaudeProbeIssueText $r.issue}else{''}
         $stamp=[DateTimeOffset]::FromUnixTimeSeconds([long]$r.utc).ToLocalTime().ToString('MM-dd HH:mm')
         $webCheck=@($Report.checks|Where-Object id -eq 'kill-switch')
         $dnsCheck=@($Report.checks|Where-Object id -eq 'dns-disconnect-test')
@@ -121,11 +173,12 @@ function Set-ClaudeProbeFindings($Report,[string]$Path=(Get-ClaudeProbePath)) {
             if($key -isnot [string] -or $check.confirmationKey -ne $key -or $status -isnot [string] -or $status -notin 'pass','risk','review','unknown'){continue}
             if($status -eq 'pass' -and (-not $pair -or $r.traceOk -isnot [bool] -or -not $r.traceOk -or $r.web -ne 'pass')){continue}
             $check.status=$status; $check.automated=$true; $check.source='probe'
-            $check.summary=if($status -eq 'unknown'){"$stamp 测试未完成或证据不足，请重新测试。"}
+            $check.summary=if($status -eq 'unknown' -and $message){"$stamp $message"}
+                elseif($status -eq 'unknown'){"$stamp 测试未完成或证据不足，请重新测试。"}
                 elseif($status -ne 'pass'){"$stamp 测试时观察到异常，请先核对连接和解析记录。"}
                 elseif($web){"$stamp 临时 Firefox 断开后网页失败，重连后恢复，未观察到对外发送。"}
                 else{"$stamp Windows DNS 跟踪未见测试域名，不能代表代理上游解析路径。"}
-            $check.evidence=@('按专用配置生成的独立测试窗口，24 小时内有效。')
+            $check.evidence=if($status -eq 'unknown'){@('本轮证据不足，未计为通过。')}else{@('按专用配置生成的独立测试窗口，24 小时内有效。')}
             $check.remediation='更改节点、代理模式或浏览器后请重新测试。'
         }
     }catch{return}

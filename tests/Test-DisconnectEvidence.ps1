@@ -46,6 +46,16 @@ function New-ProbeReport {
     }
 }
 
+# Parse the production command without running a privileged event collection.
+$scriptPath=Join-Path (Split-Path $PSScriptRoot -Parent) 'claude-safety-check\scripts\probe\Measure-ClaudeSafeTrace.ps1'
+$ast=[Management.Automation.Language.Parser]::ParseFile($scriptPath,[ref]$null,[ref]$null)
+$logmanCalls=@($ast.FindAll({param($n)
+    $n -is [Management.Automation.Language.CommandAst] -and $n.CommandElements[0].Extent.Text -eq '$logman'
+},$true))
+$starts=@($logmanCalls | Where-Object {$_.CommandElements[1].Extent.Text -eq 'create'})
+Assert-ProbeResult ($starts.Count -eq 1 -and $starts[0].Extent.Text -match ' -ets\b' -and $starts[0].Extent.Text -notmatch ' -rf\b') 'direct ETW session never combines -ets and -rf'
+Assert-ProbeResult (@($logmanCalls|Where-Object {$_.Extent.Text -eq '& $logman stop $session -ets'}).Count -eq 1 -and
+    $ast.Extent.Text.Contains('$clock.Elapsed.TotalSeconds -lt $Seconds')) 'bounded duration and explicit stop'
 $web=New-WebFixture
 $trace=New-TraceFixture
 $good=Get-ClaudeProbeAssessment $web $trace
@@ -127,6 +137,19 @@ try{
     $report=New-ProbeReport
     Set-ClaudeProbeFindings $report $path
     Assert-ProbeResult ($report.checks[0].status -eq 'unknown') 'absent file'
+    foreach($code in -2147024809,-2147024891,1){
+        $cause=switch($code){-2147024809 {'trace-arguments'} -2147024891 {'trace-access'} default {'trace-start'}}
+        $miss=Get-ClaudeProbeAssessment $null ([pscustomobject]@{status='starting-failed';startCode=$code})
+        Assert-ProbeResult ($miss.web -eq 'unknown' -and $miss.dns -eq 'unknown' -and $miss.issue -eq $cause) "monitor start failed $code"
+        Save-ClaudeProbeFindings $report $miss $path
+        $report=New-ProbeReport
+        Set-ClaudeProbeFindings $report $path
+        Assert-ProbeResult ($report.checks[0].summary.Contains((Get-ClaudeProbeIssueText $cause)) -and $report.checks[1].status -eq 'unknown') "show diagnostic $cause"
+    }
+    $report=New-ProbeReport
+    $miss.issue='private-test-data'
+    Save-ClaudeProbeFindings $report $miss $path
+    Assert-ProbeResult (-not [IO.File]::ReadAllText($path).Contains('private-test-data')) 'only recognized issue codes are retained'
     Save-ClaudeProbeFindings $report $red $path
     Set-ClaudeProbeFindings $report $path
     Assert-ProbeResult ($report.checks[0].status -eq 'risk' -and $report.checks[0].source -eq 'probe') 'red survives persistence'

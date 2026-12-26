@@ -245,19 +245,21 @@ class Fixture(unittest.TestCase):
 
     def test_start_timeout(self):
         self.g.started.wait.return_value = False
-        self.worker([True])
+        self.assertIn("等待开始超时", self.worker([True]))
         self.assertEqual(self.p.result["cancel"], "not-started")
         self.p.run.assert_not_called()
         self.assertFalse((self.temp / "user.ready").exists())
 
     def test_initial_listener_missing(self):
         self.assertIn("重新连接", self.worker([False, False]))
+        self.assertIn("18451", self.g.desc.configure.call_args.kwargs["text"])
         self.assertEqual(self.p.result["cancel"], "no-listener-at-start")
         self.p.run.assert_not_called()
 
     def test_trace_failed(self):
         (self.temp / "trace-result.json").touch()
-        self.worker([True, True])
+        self.assertIn("事件记录启动失败", self.worker([True, True]))
+        self.assertIn("尚未开始断线测试", self.g.desc.configure.call_args.kwargs["text"])
         self.assertEqual(self.p.result["cancel"], "trace-not-started")
         self.assertFalse(self.p.result["trace"])
         self.p.run.assert_not_called()
@@ -265,7 +267,7 @@ class Fixture(unittest.TestCase):
 
     def test_trace_timeout(self):
         self.g.time.monotonic.side_effect = [1, 60]
-        self.worker([True, True])
+        self.assertIn("事件记录超时", self.worker([True, True]))
         self.assertEqual(self.p.result["cancel"], "trace-not-started")
         self.p.run.assert_not_called()
 
@@ -308,10 +310,31 @@ class Fixture(unittest.TestCase):
         self.assertIn("仍收到网页响应", self.replay(down_site="response"))
 
     def test_dns_timeout_inconclusive(self):
-        self.assertIn("未完成", self.replay(down_dns="timeout"))
+        self.assertIn("DNS 测试超时", self.replay(down_dns="timeout"))
 
     def test_failed_recovery(self):
-        self.assertIn("未完成", self.replay(after="failed"))
+        self.assertIn("重连后测试页仍无法访问", self.replay(after="failed"))
+
+    def test_timeout_on_recovery(self):
+        self.assertIn("重连后访问测试页超时", self.replay(after="timeout"))
+
+    def test_down_dns_response(self):
+        self.assertIn("仍收到网页响应", self.replay(down_dns="response"))
+
+    def test_cancel_overrides_start_timeout(self):
+        self.g.shutdown.is_set.return_value = True
+        self.assertIn("已取消", self.worker([True]))
+        self.p.run.assert_not_called()
+
+    def test_specific_failures(self):
+        for code, heading in [("baseline","断开前测试页无法访问"), ("port-reopened-early","提前恢复"),
+                              ("invalid-step-order","顺序异常"), ("no-confirmed-port-closure","未确认代理端口关闭"),
+                              ("reconnect-not-observed","重连超时")]:
+            with self.subTest(code=code):
+                self.p.result.update(cancel=code, incomplete="RuntimeError")
+                self.assertIn(heading, self.g.explain_failure()[0])
+        self.p.result.update(cancel="baseline", steps={"before":"timeout"})
+        self.assertIn("断开前访问测试页超时", self.g.explain_failure()[0])
 
 
 if __name__ == "__main__":

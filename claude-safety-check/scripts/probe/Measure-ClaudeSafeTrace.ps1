@@ -34,7 +34,7 @@ $logman=Join-Path ([Environment]::SystemDirectory) 'logman.exe'
 $dns='Microsoft-Windows-DNS-Client'
 $net='Microsoft-Windows-Kernel-Network'
 $stats=[ordered]@{
-    status='starting'; stopped=$false; cleaned=$false; timeout=$false; nearLimit=$false
+    startCode=0; status='starting'; stopped=$false; cleaned=$false; timeout=$false; nearLimit=$false
     dnsEvents=0; namedDnsEvents=0; networkEvents=0; decodeErrors=0; names=@(); processes=@()
 }
 $started=$false
@@ -92,8 +92,11 @@ function Read-TraceEvent($record) {
 try {
     try {
         @("$dns 0xffffffffffffffff 5","$net 0xffffffffffffffff 5") | Out-File -LiteralPath $providers -NoClobber -Encoding ascii
-        $diagnostic=& $logman create trace $session -o $etl -f bin -max 32 -pf $providers -rf 00:02:00 -ets
-        if($LASTEXITCODE -ne 0){throw 'Start failed'}
+        # Direct ETW sessions cannot use the scheduled duration switch.
+        # Stop on trace.done or the bounded stopwatch below, including on exceptions.
+        $null=& $logman create trace $session -o $etl -f bin -max 32 -pf $providers -ets
+        $stats.startCode=$LASTEXITCODE
+        if($stats.startCode -ne 0){throw 'Start failed'}
         $started=$true
         $stats.status='capturing'
         $clock=[Diagnostics.Stopwatch]::StartNew()
