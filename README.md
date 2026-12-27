@@ -1,15 +1,23 @@
 # Claude 安心检查
 
-Windows 版 · v1.6.0 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
+Windows 版 · v1.6.1 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
 
-把 Claude 网页版的 **专用 Firefox 入口** 与 **安心灯悬浮窗** 装在同一台电脑上。首次安装只自动检查本机。可开启每 5 分钟联网检测，安心灯会记住选择。断线实测和防火墙变更需单独操作。项目由社区维护，无法预测账号处理结果。
+把 Claude 网页版的 **专用 Firefox 入口** 与 **安心灯悬浮窗** 装在同一台电脑上。安心灯首次安装默认只自动检查本机。可开启每 5 分钟联网检测，安心灯会记住选择。断线实测和防火墙变更需单独操作。项目由社区维护，无法预测账号处理结果。
 
 | 桌面图标 | 用途 |
 | --- | --- |
 | Claude 安心检查 | 网页聊天显示四盏灯，完整检查显示七盏灯。按住标题拖动，点灯查看详情 |
-| Claude 安心使用 | 先核对专用配置与 DigiLink 进程，再打开专用 Firefox。可要求 Firefox 防火墙规则通过 |
+| Claude 安心使用 | 先在本机核对专用配置、DigiLink 和适用的防火墙规则。通过后，专用 Firefox 默认只打开 IP 检测页 |
 
 **绿灯**有通过依据，详情区分自动检查、独立实测与人工确认。**红灯**需要处理或复核。**灰灯**有未验证项目，或整类仅作说明、不适用。无需追求全绿。
+
+## 每次怎样进入 Claude
+
+1. 连接 DigiLink，查看安心灯，再双击桌面的「Claude 安心使用」。
+2. 查看专用 Firefox 打开的 `https://ip.net.coffee/claude/`。专用主页也设为这个地址。核对出口地区、DNS 和 WebRTC，有疑问先停下排查。
+3. 确认后，在**同一个专用窗口**按 Ctrl+L，亲自输入 `claude.ai` 并回车。核对网址后再登录。无需勾选，启动器不会自动跳转到 Claude。
+
+**检测页属于第三方。** 打开时网站能看到出口 IP 和浏览器信息，还可能请求 Claude 相关站点检测可用性。不要在检测页输入账号、密码或验证码。关闭安心灯的定时联网选项不会阻止浏览器加载这个主页。
 
 ## 只用网页聊天
 
@@ -42,12 +50,19 @@ Set-Location -LiteralPath (Join-Path $root 'skills\claude-safety-check')
 .\scripts\Install-ClaudeFirefox.ps1 -ProxyPort 7892 -WhatIf
 ```
 
-`7892` 是示例，先核对实际 HTTP 代理端口。首次创建专用配置时，确认预演结果后去掉 `-WhatIf`。已有 ClaudeSafe 时使用下面的命令保留偏好并升级入口。已部署 Firefox 防火墙且要求强制检查时，在第一行追加 `-RequireFirewall`。
+`7892` 是示例，先核对实际 HTTP 代理端口。首次创建专用配置时，确认预演结果后去掉 `-WhatIf`。新版会设置检测页为专用主页并创建桌面入口。
+
+**已有 ClaudeSafe 时**，升级 Skill 后，建议先保存工作并关闭专用 Firefox。下面第一行仅预览，确认目标正确后运行第二行。第三行仅做本机预检。
 
 ```powershell
-.\scripts\Install-ClaudeFirefox.ps1 -ShortcutOnly
+.\scripts\Install-ClaudeFirefox.ps1 -StartupOnly -WhatIf
+.\scripts\Install-ClaudeFirefox.ps1 -StartupOnly
 .\scripts\Open-ClaudeSafe.ps1 -DesktopEntry -CheckOnly
 ```
+
+`-StartupOnly` 也可在专用 Firefox 开着时执行。它只更新本工具管理的旧版 `user.js` 中的启动设置，保留注释、其他设置和会话数据，不改当前网页。**完全退出专用 Firefox，再从「Claude 安心使用」打开，新主页才会生效。**
+
+若入口缺失或旧快捷方式直接打开 Claude，另用 `.\scripts\Install-ClaudeFirefox.ps1 -ShortcutOnly` 修复入口。需要强制检查 Firefox 防火墙时加 `-RequireFirewall`。`-ShortcutOnly` 不会迁移主页。遇到自定义配置时先核对差异，避免覆盖。详见[旧版升级说明](claude-safety-check/references/first-use-guide.md#3-准备-claudesafe)。
 
 ## 新增检查在哪里
 

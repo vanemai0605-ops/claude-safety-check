@@ -61,7 +61,7 @@ try{
     }
     & $PythonPath -I -B -c 'import sys, tkinter; sys.exit(int(sys.version_info < (3,10)))'
     if($LASTEXITCODE -ne 0){throw '需要带 tkinter 的 Python 3.10 或更新版本。'}
-    foreach($file in $guide,$trace,(Join-Path $PSScriptRoot 'probe\verify_firefox_disconnect.py')){
+    foreach($file in $guide,$trace,(Join-Path $PSScriptRoot 'probe\verify_firefox_disconnect.py'),(Join-Path $PSScriptRoot 'probe\browser_network.py')){
         if(-not [IO.File]::Exists($file) -or [IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint){throw '缺少可信的测试组件。'}
     }
     $before=Get-DisconnectContext

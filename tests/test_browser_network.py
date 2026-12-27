@@ -9,6 +9,7 @@ import io
 import ipaddress
 import json
 from pathlib import Path
+import re
 import socket
 import subprocess
 import threading
@@ -143,6 +144,38 @@ class Resolvers(unittest.TestCase):
 
 
 class SafeDestinations(unittest.TestCase):
+    def test_disposable_homepage_is_always_blank(self):
+        template = (SOURCE.parents[2] / "assets/firefox/user.js").read_text(encoding="utf-8-sig")
+        for url in ("https://claude.ai/", "https://ip.net.coffee/claude/", "https://new.invalid/path?x=1"):
+            with self.subTest(url=url):
+                original = re.sub(r'(?m)^user_pref\("browser\.startup\.homepage", .*$',
+                                  f'  user_pref ( "browser.startup.homepage" , "{url}" ); ', template)
+                self.assertIn(url, original)
+                prefs = probe.disposable_prefs(original, 10500)
+                self.assertNotIn("://", prefs)
+                self.assertEqual(prefs.count('user_pref("browser.startup.homepage", "about:blank");'), 1)
+                self.assertEqual(prefs.count('user_pref("browser.startup.page", '), 1)
+                self.assertIn('user_pref("browser.startup.page", 0);', prefs)
+                self.assertEqual(prefs.count('_port", 10500);'), 2)
+                for expected in ('"network.proxy.failover_direct", false', '"network.dns.disabled", true',
+                                 '"media.peerconnection.enabled", false'):
+                    self.assertIn(expected, prefs)
+
+    def test_reject_missing_conflicting_or_unsafe_startup(self):
+        template = (SOURCE.parents[2] / "assets/firefox/user.js").read_text(encoding="utf-8-sig")
+        home = next(line for line in template.splitlines() if '"browser.startup.homepage"' in line)
+        for bad in ("", home + "\n" + home, home + " " + home,
+                    'user_pref("browser.startup.homepage_override.mstone", "ignore");',
+                    'user_pref("browser.startup.homepage", false);',
+                    home + '\nuser_pref("browser.startup.page", 1);',
+                    home + '\nuser_pref("other.url", "https://other.invalid");',
+                    home + '\n' + r'user_pref("browser.startup.homep\u0061ge", "about:home");'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                probe.disposable_prefs(template.replace(home, bad), 19551)
+        for key in ("browser.startup.page", "network.proxy.http_port", "network.proxy.ssl_port"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                probe.disposable_prefs(template.replace(key, key + ".other"), 19551)
+
     def test_only_fixed_ip_sites(self):
         for host in HOSTS:
             self.assertIs(probe.allowed_host(host, None), True)

@@ -26,6 +26,39 @@ ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,61}[A-Za-z0-9]")
 REGION = re.compile(r"[A-Z]{2}")
 
 
+def disposable_prefs(template, port):
+    """Build probe settings without copying the user's startup destination."""
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("invalid probe port")
+    # Only the simple, one-setting-per-line syntax of the bundled template.
+    # Reject duplicates, escaped keys and extra statements rather than letting a
+    # later preference override the isolated startup or local proxy.
+    pref = re.compile(r'user_pref\s*\(\s*"([A-Za-z0-9_.-]+)"\s*,\s*'
+                      r'("[^"\\]*"|true|false|-?[0-9]+|__PROXY_PORT__)\s*\)\s*;')
+    settings = {}
+    for line in template.splitlines():
+        line = line.strip()
+        if not line or line.startswith("//"):
+            continue
+        match = pref.fullmatch(line)
+        if not match or match[1] in settings:
+            raise ValueError("ambiguous Firefox probe template")
+        settings[match[1]] = match[2]
+    if (not settings.get("browser.startup.homepage", "").startswith('"') or
+            settings.get("browser.startup.page") not in {"0", "1"}):
+        raise ValueError("missing or invalid Firefox startup settings")
+    settings["browser.startup.homepage"] = '"about:blank"'
+    settings["browser.startup.page"] = "0"
+    for key in ("network.proxy.http_port", "network.proxy.ssl_port"):
+        if settings.get(key) != "__PROXY_PORT__":
+            raise ValueError("unexpected Firefox proxy port")
+        settings[key] = str(port)
+    prefs = "".join(f'user_pref("{key}", {value});\n' for key, value in settings.items())
+    if "://" in prefs or "__PROXY_PORT__" in prefs:
+        raise ValueError("unexpected destination in Firefox probe template")
+    return prefs
+
+
 def allowed_host(host, test_id):
     return host in SITES or bool(test_id and ID.fullmatch(test_id) and
                                  host in {f"{n}.{test_id}.bash.ws" for n in (1, 2, 3)})
@@ -269,6 +302,7 @@ def run(binary, online, port):
     source = Path(__file__).resolve().parents[2]/"assets/firefox/user.js"
     with tempfile.TemporaryDirectory(dir=base,prefix="ClaudeProbe-",ignore_cleanup_errors=True) as tmp, \
          ProbeServer((LOCAL,0),Handler) as srv:
+        prefs = disposable_prefs(source.read_text(encoding="utf-8-sig"), srv.server_port)
         srv.prefix = "/" + secrets.token_hex(24) + "/"
         srv.online, srv.port = online, port
         srv.ticket = dns_service(port) if online else None
@@ -276,9 +310,7 @@ def run(binary, online, port):
         srv.connected, srv.attempts, srv.result = set(), {}, {}
         # Offline: every non-loopback request is rejected. Online: the guard
         # only accepts the specified sites; the actual upstream stays numeric.
-        prefs = source.read_text(encoding="utf-8-sig").replace("__PROXY_PORT__",str(srv.server_port))
-        prefs = prefs.replace("https://claude.ai/","about:blank") + """
-user_pref("browser.startup.page", 0);
+        prefs += """
 user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("browser.newtabpage.enabled", false);
 user_pref("network.captive-portal-service.enabled", false);

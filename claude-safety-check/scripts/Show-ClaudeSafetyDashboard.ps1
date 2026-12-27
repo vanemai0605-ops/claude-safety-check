@@ -198,7 +198,7 @@ $cards=New-Object Windows.Controls.Primitives.UniformGrid; $cards.Columns=2; $ro
 $script:guideSteps=[ordered]@{
     '1   先选范围，再看网络'='「只用网页聊天」只显示设备、浏览器、网络和隐私四盏灯。取消勾选即可恢复七盏灯。连接 DigiLink 后点「重新检查」，核对代理、防火墙与专用配置。'
     '2   按需查出口'='打开「网络链路 → 公网出口」，可单次检测，或勾选「每 5 分钟自动深度检测」。会记住本机选择。主界面取消自动复查可暂停。检测网站会看到测试出口，bash.ws 还可见 DNS 解析器。'
-    '3   需要打开外部链接时'='切回完整检查，在「浏览器隔离」中点「打开本机测试链接」。在打开的 Firefox 窗口按 Ctrl+L，输入 about:support，核对配置文件夹是否为 ClaudeSafe。打开了其他浏览器或配置时，先别在里面登录。'
+    '3   检查后再进入 Claude'='双击「Claude 安心使用」，先看第三方 IP 检测页。核对出口、DNS、WebRTC 和安心灯，有异常先停下。确认后在同一窗口按 Ctrl+L 输入 claude.ai。外部链接可在「浏览器隔离」中测试，用 about:support 核对专用目录。'
     '4   断线时先停用'='本机代理端口消失时，安心灯只告警，不会替你退出 Claude。端口仍在也可能发生上游断线。要验证保护效果，先保存工作并关闭 Claude，再按「断线实测」的提示操作。'
     '5   用完再断开'='保存工作，关闭 Claude 网页和专用 Firefox，退出仍在运行的 Claude 客户端与 Claude Code，最后再断开 DigiLink。'
 }
@@ -1276,6 +1276,7 @@ if($SelfTest){
         $help=New-UsageGuide
         $toolbar.Measure([Windows.Size]::new([double]::PositiveInfinity,[double]::PositiveInfinity))
         if($help.Children.Count -ne 10 -or ($script:guideSteps.Values -join '') -notmatch 'about:support' -or
+            ($script:guideSteps.Values -join '') -notmatch 'IP 检测页.*确认后.*claude\.ai' -or
             $guideButton.Template -ne $script:dashboardButtonTemplate -or $toolbar.DesiredSize.Width -gt 700){
             throw 'Guide or minimum toolbar width check failed'
         }

@@ -126,13 +126,17 @@ $profileValid=Test-ClaudeFirefoxProfilePath -ProfilePath $claudeSafePath
 $profileStatus=if(-not $inventoryRead){'unknown'}elseif($profileValid){'pass'}else{'review'}
 $profileSummary=if($profileStatus -eq 'pass'){'已核对专用目录与 Firefox 已登记的配置。'}else{'未确认是独立的 ClaudeSafe 目录。请勿覆盖普通 Firefox 配置。'}
 Add-Check 'firefox-profile' '浏览器隔离' 'Firefox 专用配置' $profileStatus $profileSummary @("已登记配置数 $($profiles.Count)") '核对专用配置文件夹是否独立，重新安装前请保存工作。' $true $true
-$defaultStatus=if($shortcutValid){'pass'}else{'review'}
-$defaultSummary=if($shortcutValid){'桌面入口指向已核对的启动脚本、Firefox 和专用目录。'}else{$entry.Reason}
-$entryAdvice=if($shortcutValid){$entry.Reason}else{'请先核对入口文件和专用目录。确需重建时，用已安装 Skill 的 Install-ClaudeFirefox.ps1 -ShortcutOnly 修复。'}
-Add-Check 'default-browser' '浏览器隔离' 'Claude 专用启动入口' $defaultStatus $defaultSummary @() $entryAdvice $true $true
-
-$guard=[pscustomobject]@{Readable=$false;Port=0;ProxyIssues=@();DnsIssues=@();WebRtcIssues=@();LocationIssues=@();DeviceIssues=@()}
+$guard=[pscustomobject]@{Readable=$false;Port=0;ProxyIssues=@();DnsIssues=@();WebRtcIssues=@();LocationIssues=@();DeviceIssues=@();StartupIssues=@()}
 if($profileValid){$guard=Get-ClaudeFirefoxGuard $claudeSafePath}
+$defaultStatus=if($shortcutValid){'pass'}else{'review'}
+$defaultSummary=if($shortcutValid){'下次从专用入口启动时先打开 IP 检测页，确认后在同一窗口手动输入 claude.ai。'}else{$entry.Reason}
+$entryAdvice=if($shortcutValid){$entry.Reason}else{'请先核对入口文件和专用目录。确需重建时，用已安装 Skill 的 Install-ClaudeFirefox.ps1 -ShortcutOnly 修复。'}
+if($shortcutValid -and (-not $guard.Readable -or $guard.StartupIssues.Count)){
+    $defaultStatus=if($guard.Readable){'review'}else{'unknown'}
+    $defaultSummary='无法确认启动时先打开 IP 检测页，暂缓打开专用窗口。'
+    $entryAdvice='检查专用主页与会话恢复设置。旧版受管配置可用 Install-ClaudeFirefox.ps1 -StartupOnly 更新。'
+}
+Add-Check 'default-browser' '浏览器隔离' 'Claude 专用启动入口' $defaultStatus $defaultSummary @() $entryAdvice $true $true
 $links=Get-ClaudeLinkAudit -Entry $entry -ChatOnly:$ChatOnly
 Add-Check 'firefox-session' '浏览器隔离' '专用窗口' $links.Running.Status $links.Running.Summary $links.Running.Evidence '在正在使用的窗口新开标签，输入 about:support，检查配置文件夹末尾是否为 ClaudeSafe。'
 Add-Check 'external-handler' '浏览器隔离' '点击外部链接会打开谁' $links.Handler.Status $links.Handler.Summary $links.Handler.Evidence '可以保留默认浏览器。登录时先打开「Claude 安心使用」，避免在普通窗口继续。'

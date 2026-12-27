@@ -1,5 +1,29 @@
 ﻿# Read only the preferences that define the dedicated profile's network policy.
 # Do not evaluate JS. Accept the literal format written by Firefox and user.js.
+function Get-ClaudePreflightUrl { return 'https://ip.net.coffee/claude/' }
+
+# Only upgrade the managed template. Comments, line endings and the local port
+# are kept verbatim. A customized profile must be reviewed instead of reset.
+function Get-ClaudeStartupUpdate([string]$Current,[string]$Template) {
+    $old='user_pref("browser.startup.homepage", "https://claude.ai/");'
+    $new=@(
+        ('user_pref("browser.startup.homepage", "'+(Get-ClaudePreflightUrl)+'");')
+        'user_pref("browser.sessionstore.resume_from_crash", false);'
+        'user_pref("browser.sessionstore.resume_session_once", false);'
+    )
+    $lines=@($Current -split '\r?\n' | ForEach-Object {$_.Trim()} | Where-Object {$_ -and -not $_.StartsWith('//')})
+    $expected=@($Template -split '\r?\n' | ForEach-Object {$_.Trim()} | Where-Object {$_ -and -not $_.StartsWith('//')})
+    $target=$expected -join "`n"
+    $block=$new -join "`n"
+    if (-not $target.Contains($block)) {throw '专用启动模板缺少检测页或会话保护。'}
+    if (($lines -join "`n") -ceq $target) {return $Current}
+    if (($lines -join "`n") -cne $target.Replace($block,$old)) {
+        throw '现有设置与受管旧版不一致，未改动。请先核对专用配置。'
+    }
+    $end=if ($Current.Contains("`r`n")) {"`r`n"} else {"`n"}
+    return [regex]::Replace($Current,'(?m)^[ \t]*'+[regex]::Escape($old)+'[ \t]*(?=\r?$)',($new -join $end))
+}
+
 function Get-ClaudeFirefoxGuard([string]$ProfilePath) {
     $rules = [ordered]@{
         'network.proxy.type'             = '1'
@@ -20,6 +44,10 @@ function Get-ClaudeFirefoxGuard([string]$ProfilePath) {
         'permissions.default.camera'     = '2'
         'permissions.default.microphone' = '2'
         'permissions.default.desktop-notification' = '2'
+        'browser.startup.page' = '1'
+        'browser.startup.homepage' = '"'+(Get-ClaudePreflightUrl)+'"'
+        'browser.sessionstore.resume_from_crash' = 'false'
+        'browser.sessionstore.resume_session_once' = 'false'
     }
     $values = @{}
     $issues = @()
@@ -40,6 +68,8 @@ function Get-ClaudeFirefoxGuard([string]$ProfilePath) {
                     $key = $Matches[1]
                     $value = $Matches[2]
                     if ($key -cnotin $rules.Keys) { continue }
+                    # The previous run's saved homepage is superseded by user.js on next start.
+                    if ($file -eq 'prefs.js' -and $key -like 'browser.*') { continue }
                     if ($prefs.ContainsKey($key)) { $issues += "$key (duplicate)" }
                     $prefs[$key] = $value
                 }
@@ -80,6 +110,7 @@ function Get-ClaudeFirefoxGuard([string]$ProfilePath) {
         ProxyIssues = $proxyIssues
         DnsIssues = $dnsIssues
         WebRtcIssues = $rtcIssues
+        StartupIssues = @($issues | Where-Object {$_ -like 'browser.*'} | Select-Object -Unique)
         LocationIssues = @($issues | Where-Object {$_ -in @('geo.enabled','permissions.default.geo') -or $_ -match '^(geo\.enabled|permissions\.default\.geo) '} | Select-Object -Unique)
         DeviceIssues = @($issues | Where-Object {$_ -match '^permissions\.default\.(camera|microphone|desktop-notification)( |$)'} | Select-Object -Unique)
     }
@@ -450,6 +481,10 @@ function Get-ClaudeLaunchCheck {
             return [pscustomobject]$row
         }
         $guard=Get-ClaudeFirefoxGuard $ProfilePath
+        if ($guard.StartupIssues.Count) {
+            $row.Status='review'; $row.Reason='专用启动页或会话恢复设置有误。请用 Install-ClaudeFirefox.ps1 -StartupOnly 更新旧版启动设置。'
+            return [pscustomobject]$row
+        }
         if (-not $guard.Readable -or $guard.ProxyIssues.Count -or $guard.DnsIssues.Count -or
             $guard.LocationIssues.Count -or $guard.DeviceIssues.Count -or (-not $LocalCheck -and $guard.WebRtcIssues.Count)) {
             $row.Status='review';$row.Reason='代理、DNS 或隐私设置缺失或有冲突。请查看安心灯详情。'
@@ -474,6 +509,7 @@ function Get-ClaudeLaunchCheck {
             return [pscustomobject]$row
         }
         $row.Status='pass'
+        $row.StartPage=Get-ClaudePreflightUrl
         $row.Reason=if ($policy.Status -eq 'absent') {'已核对专用配置与 DigiLink。未配置 Firefox 防火墙组。'} else {'已核对专用配置、DigiLink 监听和 Firefox 防火墙组。'}
     } catch {}
     return [pscustomobject]$row

@@ -45,6 +45,8 @@ user_pref("toolkit.telemetry.enabled", false);
 user_pref("dom.private-attribution.submission.enabled", false);
 
 user_pref("browser.startup.page", 1);
-user_pref("browser.startup.homepage", "https://claude.ai/");
+user_pref("browser.startup.homepage", "https://ip.net.coffee/claude/");
+user_pref("browser.sessionstore.resume_from_crash", false);
+user_pref("browser.sessionstore.resume_session_once", false);
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.aboutwelcome.enabled", false);

@@ -8,7 +8,22 @@ param(
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path -LiteralPath $FirefoxPath -PathType Leaf)) { throw 'Firefox not found.' }
 $templatePath = Join-Path (Split-Path $PSScriptRoot -Parent) 'claude-safety-check\assets\firefox\user.js'
-$prefs = [IO.File]::ReadAllText($templatePath).Replace('https://claude.ai/', 'about:blank')
+# Match whole keys and refuse ambiguous templates before creating a profile.
+$settings = [ordered]@{}
+$pattern = '^user_pref\s*\(\s*"([A-Za-z0-9_.-]+)"\s*,\s*("[^"\\]*"|true|false|-?[0-9]+|__PROXY_PORT__)\s*\)\s*;$'
+foreach ($line in [IO.File]::ReadAllLines($templatePath)) {
+    $line = $line.Trim()
+    if (-not $line -or $line.StartsWith('//')) { continue }
+    $entry = [regex]::Match($line, $pattern)
+    if (-not $entry.Success -or $settings.Contains($entry.Groups[1].Value)) { throw 'Ambiguous Firefox probe template.' }
+    $settings[$entry.Groups[1].Value] = $entry.Groups[2].Value
+}
+if ($settings['browser.startup.homepage'] -notmatch '^".*"$' -or $settings['browser.startup.page'] -notin '0','1') {
+    throw 'Missing or invalid Firefox startup settings.'
+}
+$settings['browser.startup.homepage'] = '"about:blank"'
+$settings['browser.startup.page'] = '0'
+$prefs = ($settings.GetEnumerator() | ForEach-Object { 'user_pref("' + $_.Key + '", ' + $_.Value + ');' }) -join "`n"
 foreach ($required in @(
     'user_pref("network.dns.disabled", true);',
     'user_pref("network.dns.disablePrefetch", true);',
@@ -23,13 +38,12 @@ foreach ($required in @(
 )) {
     if (-not $prefs.Contains($required)) { throw "Unexpected proxy template. Missing $required" }
 }
-if ($prefs -match 'https?://') { throw 'Remove live URLs from the test profile before launching Firefox.' }
+if ($prefs.Contains('://')) { throw 'Remove live URLs from the test profile before launching Firefox.' }
 
 # Suppress background probes in the disposable profile. Keep the template's
 # resolver settings unchanged. The local proxy never forwards any requests.
 $prefs += @'
 
-user_pref("browser.startup.page", 0);
 user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("browser.newtabpage.enabled", false);
 user_pref("network.captive-portal-service.enabled", false);

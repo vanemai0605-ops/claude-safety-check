@@ -76,6 +76,27 @@ try {
     $argsForCheck=@{FirefoxPath=$browser;ProfilePath=$prof;RequireFirewall=$true}
     $check=Get-ClaudeLaunchCheck @argsForCheck
     Assert-Entry ($check.Status -eq 'pass' -and $check.Session -eq 'locked' -and $check.Proxy -eq 'pass' -and $check.Firewall -eq 'pass') 'locked sessions still audited'
+    Assert-Entry ($check.StartPage -ceq 'https://ip.net.coffee/claude/') 'preflight destination is the requested IP check'
+    Assert-Entry (-not (Get-ClaudeLaunchCheck @argsForCheck -LocalCheck).StartPage) 'local diagnostics have no remote destination'
+    $oldTemplate=($template -creplace '(?m)^user_pref\("browser\.sessionstore\.resume_[a-z_]+", false\);\r?\n','').Replace('https://ip.net.coffee/claude/','https://claude.ai/')
+    [IO.File]::WriteAllText($js,$oldTemplate)
+    Assert-Entry ((Get-ClaudeLaunchCheck @argsForCheck).Status -eq 'review') 'legacy startup stops before Firefox opens'
+    $upgraded=Get-ClaudeStartupUpdate -Current $oldTemplate -Template $template
+    Assert-Entry ($upgraded -ceq $template) 'only startup settings migrated'
+    $commented="// keep this comment`r`n"+($oldTemplate.Replace('7892','8888') -replace '\r?\n',"`r`n")
+    $repaired=Get-ClaudeStartupUpdate -Current $commented -Template $template.Replace('7892','8888')
+    Assert-Entry ($repaired -ceq ("// keep this comment`r`n"+($template.Replace('7892','8888') -replace '\r?\n',"`r`n"))) 'port, comments and CRLF preserved'
+    Assert-Entry ((Get-ClaudeStartupUpdate -Current $template -Template $template) -ceq $template) 'migration is idempotent'
+    foreach($bad in @($oldTemplate.Replace('https://claude.ai/','https://example.invalid/'),$oldTemplate.Replace('7892','1234'),($oldTemplate+"`n"+'user_pref("geo.enabled", true);'))){
+        $rejected=$false
+        try{$null=Get-ClaudeStartupUpdate -Current $bad -Template $template}catch{$rejected=$true}
+        Assert-Entry $rejected 'nonstandard legacy file is preserved'
+    }
+    [IO.File]::WriteAllText($js,$template)
+    $saved=Join-Path $prof 'prefs.js'
+    [IO.File]::WriteAllText($saved,'user_pref("browser.startup.homepage", "https://claude.ai/");')
+    Assert-Entry ((Get-ClaudeLaunchCheck @argsForCheck).Status -eq 'pass') 'saved old homepage does not block applying the new user.js'
+    [IO.File]::Delete($saved)
     $proxyStatus='review'
     Assert-Entry ((Get-ClaudeLaunchCheck @argsForCheck).Status -eq 'review') 'proxy mismatch blocks launch'
     $proxyStatus='pass'
@@ -92,6 +113,6 @@ try {
     Assert-Entry ((Get-ClaudeLaunchCheck @argsForCheck -LocalCheck).Status -eq 'local') 'local diagnostics do not claim remote pass'
 } finally {
     $env:APPDATA=$oldAppData
-    foreach ($path in $js,$ini) {if ([IO.File]::Exists($path)){[IO.File]::Delete($path)}}
+    foreach ($path in $js,$ini,(Join-Path $prof 'prefs.js')) {if ([IO.File]::Exists($path)){[IO.File]::Delete($path)}}
     foreach ($folder in $prof,$iniRoot,(Split-Path $iniRoot),$dir) {if ([IO.Directory]::Exists($folder)){[IO.Directory]::Delete($folder)}}
 }

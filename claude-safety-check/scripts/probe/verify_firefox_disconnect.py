@@ -4,6 +4,7 @@ User disconnects the proxy manually. Test uses a disposable profile. No firewall
 import ctypes as C
 from ctypes import wintypes as W
 import http.server
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -26,9 +27,11 @@ if (not FIREFOX.is_absolute() or FIREFOX.name.lower() != "firefox.exe" or
     not FIREFOX.is_file() or type(PORT) is not int or not 1 <= PORT <= 65535):
     raise ValueError("Invalid binding")
 template = Path(__file__).resolve().parents[2]/"assets/firefox/user.js"
-PREF = template.read_text(encoding="utf-8-sig").replace("__PROXY_PORT__",str(PORT))
-if PREF.count(f'_port", {PORT});') != 2:
-    raise ValueError("Template mismatch")
+# The guide runs with -I. Load only the adjacent, bundled probe helper.
+spec = importlib.util.spec_from_file_location("browser_network", Path(__file__).resolve().with_name("browser_network.py"))
+network = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(network)
+PREF = network.disposable_prefs(template.read_text(encoding="utf-8-sig"), PORT)
 tag = secrets.token_hex(10)
 test_names = [f"cache-{tag}.example.com",f"down-{tag}.example.org",f"fail-{tag}.example.org",
               "www.example.org", "www.example.com", "example.com"]
@@ -149,9 +152,7 @@ def run(label, steps):
         srv.sequence_lock=threading.Lock()
         srv.sequence=0
         srv.requests=[["start"]]+[[phase,name] for name,_ in steps for phase in ("ready","result")]
-        prefs=PREF.replace("https://claude.ai/","about:blank")
-        prefs+="""
-user_pref("browser.startup.page", 0);
+        prefs=PREF+"""
 user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("browser.newtabpage.enabled", false);
 user_pref("network.captive-portal-service.enabled", false);

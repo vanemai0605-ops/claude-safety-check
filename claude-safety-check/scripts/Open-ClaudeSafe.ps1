@@ -32,10 +32,12 @@ try {
     if ($report.Session -eq 'locked' -or (Get-ClaudeFirefoxSession $ProfilePath) -notin 'idle','other') {
         throw 'ClaudeSafe 已在使用中或无法独占该配置。请切换至已打开的专用窗口，先保存工作再重启。'
     }
-    $page='https://claude.ai/'
+    $page=$report.StartPage
     if ($LocalCheck) {
         $file=Join-Path (Split-Path $PSScriptRoot -Parent) 'assets\firefox\check.html'
         $page=([uri](Resolve-Path -LiteralPath $file).ProviderPath).AbsoluteUri
+    } elseif ($page -cne 'https://ip.net.coffee/claude/') {
+        throw '无法确认 IP 检测页地址，启动已取消。'
     }
     $arguments='--no-remote --profile "'+$ProfilePath+'" "'+$page+'"'
     Start-Process -FilePath $FirefoxPath -ArgumentList $arguments -WorkingDirectory ([IO.Path]::GetDirectoryName($FirefoxPath)) -WindowStyle Normal

@@ -19,6 +19,10 @@ try {
     Assert-Guard ($guard.Readable -and $guard.Port -eq 7892 -and
         ($guard.DnsIssues.Count+$guard.WebRtcIssues.Count+$guard.ProxyIssues.Count+$guard.LocationIssues.Count+$guard.DeviceIssues.Count) -eq 0) 'clean template'
     foreach($case in @(
+        @('https://ip.net.coffee/claude/','https://claude.ai/','StartupIssues'),
+        @('browser.startup.page", 1','browser.startup.page", 3','StartupIssues'),
+        @('resume_session_once", false','resume_session_once", true','StartupIssues'),
+        @('resume_from_crash", false','resume_from_crash", true','StartupIssues'),
         @('network.dns.disabled", true','network.dns.disabled", false','DnsIssues'),
         @('network.dns.disabled", true','network.dns.disabled", "true"','DnsIssues'),
         @('network.dns.disablePrefetchFromHTTPS','unrelated','DnsIssues'),

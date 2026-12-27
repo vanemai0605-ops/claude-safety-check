@@ -115,6 +115,27 @@ class Fixture(unittest.TestCase):
         with patch.object(sys, "argv", ["test", str(self.temp.parent)]), self.assertRaises(ValueError):
             load("verify_firefox_disconnect")
 
+    def test_blank_homepage_and_ambiguous_template_stop_before_launch(self):
+        template = self.p.template.read_text(encoding="utf-8-sig")
+        home = next(line for line in template.splitlines() if '"browser.startup.homepage"' in line)
+        original = Path.read_text
+        def read_text(path, *args, **kwargs):
+            if path == self.p.template:
+                return replacement
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "read_text", read_text):
+            for url in ("https://claude.ai/", "https://ip.net.coffee/claude/"):
+                replacement = template.replace(home, f'user_pref("browser.startup.homepage", "{url}");')
+                with self.subTest(url=url):
+                    worker = load("verify_firefox_disconnect")
+                    self.assertNotIn("://", worker.PREF)
+                    self.assertIn('user_pref("browser.startup.homepage", "about:blank");', worker.PREF)
+            for replacement in (template.replace(home, ""), template + "\n" + home):
+                with self.assertRaises(ValueError):
+                    load("verify_firefox_disconnect")
+        self.process.assert_not_called()
+        self.socket.assert_not_called()
+
     def test_dns_control_is_cache_only(self):
         self.kernel.DnsQuery_W.return_value = 9501
         self.p.dns_control()
@@ -142,7 +163,10 @@ class Fixture(unittest.TestCase):
         self.assertEqual(args[0], str(self.exe))
         self.assertIn("-no-remote", args)
         self.assertTrue(args[-1].startswith("http://127.0.0.1:15321/"))
-        self.assertNotIn("https://claude.ai", prefs[0])
+        self.assertNotIn("://", prefs[0])
+        self.assertIn('user_pref("browser.startup.homepage", "about:blank");', prefs[0])
+        self.assertEqual(prefs[0].count('user_pref("browser.startup.page", '), 1)
+        self.assertIn('user_pref("browser.startup.page", 0);', prefs[0])
         self.assertFalse(Path(args[args.index("-profile") + 1]).exists())
         proc.terminate.assert_called_once()
         srv.shutdown.assert_called_once()

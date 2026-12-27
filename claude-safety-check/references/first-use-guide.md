@@ -21,17 +21,19 @@ flowchart TD
     L -->|否或未知| M[查详情 处理后复查]
     M --> K
     L -->|是| N[可选断线实测 恢复后复查]
-    N --> O{同意联网检查吗}
+    N --> O{需要安心灯联网检测吗}
     O -->|是| T[选单次查询或每 5 分钟自动深度检测]
     O -->|否| U[保留未测状态]
     T --> P{关键问题已解决吗}
     U --> P
     P -->|否| M
-    P -->|是| V[用本机链接核对打开的窗口]
-    V --> W{链接是否到了专用窗口}
-    W -->|否或不确定| X[关闭普通页面 从专用入口进入并核对目录]
-    W -->|是| Q[从专用入口打开官网并亲自登录]
-    X --> Q
+    P -->|是| V[双击 Claude 安心使用]
+    V --> W{本机预检通过吗}
+    W -->|否| M
+    W -->|是| X[专用 Firefox 只打开第三方 IP 检测页]
+    X --> Y{本人确认出口 DNS 和 WebRTC 了吗}
+    Y -->|否或不确定| M
+    Y -->|是| Q[在同一窗口地址栏手输 claude.ai 并亲自登录]
 ```
 
 ## 1. 确认使用条件和电脑设置
@@ -50,9 +52,20 @@ flowchart TD
 .\scripts\Install-ClaudeFirefox.ps1 -ProxyPort 7892 -WhatIf
 ```
 
-确认预演项后，去掉 `-WhatIf` 执行。脚本创建独立目录和「Claude 安心使用」桌面入口。模板固定本机 HTTP 与 HTTPS 代理，关闭直连回退、DNS 预取、WebRTC 和定位，默认拒绝摄像头、麦克风与通知。部分视频通话、内网域名、登录自动填充可能不可用。
+确认预演项后，去掉 `-WhatIf` 执行。脚本创建独立目录和「Claude 安心使用」桌面入口，将专用主页设为 `https://ip.net.coffee/claude/`。模板固定本机 HTTP 与 HTTPS 代理，关闭直连回退、DNS 预取、WebRTC 和定位，默认拒绝摄像头、麦克风与通知。部分视频通话、内网域名、登录自动填充可能不可用。
 
-**保留已有配置**。仅修复或升级旧入口时运行 `.\scripts\Install-ClaudeFirefox.ps1 -ShortcutOnly`。已部署 Firefox 规则并需要强制检查时加 `-RequireFirewall`。同名快捷方式指向其他程序时先查明原因。替换前的快捷方式副本位于 `%LOCALAPPDATA%\ClaudeSafety\ShortcutBackups`。完整安装会替换专用 `user.js`，原文件在旁边备份。还原前退出专用窗口，恢复原文件后再检查 `about:config` 中 Firefox 已保存的偏好。
+**保留已有配置**。先升级 Skill，建议保存工作并关闭专用 Firefox。在安装后的 Skill 文件夹中预览主页迁移。确认目标正确后运行第二行。
+
+```powershell
+.\scripts\Install-ClaudeFirefox.ps1 -StartupOnly -WhatIf
+.\scripts\Install-ClaudeFirefox.ps1 -StartupOnly
+```
+
+`-StartupOnly` 也可以在专用窗口开着时运行。它只更新本工具管理的旧版 `user.js` 中的启动设置，保留注释、其他设置及会话数据，不修改 `prefs.js` 或当前网页。**完全退出专用 Firefox，再从「Claude 安心使用」打开，新主页才会生效。**
+
+若检测到自定义配置，先核对差异，避免覆盖。完整安装会替换专用 `user.js`，原文件在旁边备份。还原前退出专用窗口，恢复原文件后再检查 `about:config` 中 Firefox 已保存的偏好。
+
+**修复桌面入口**。入口缺失或旧快捷方式直接打开 Claude 时，另运行 `.\scripts\Install-ClaudeFirefox.ps1 -ShortcutOnly`。此选项不迁移主页。已部署 Firefox 规则并需要强制检查时加 `-RequireFirewall`。同名快捷方式指向其他程序时先查明原因。替换前的快捷方式副本位于 `%LOCALAPPDATA%\ClaudeSafety\ShortcutBackups`。
 
 ## 4. 确认正在使用哪个窗口
 
@@ -105,7 +118,7 @@ flowchart TD
 
 ## 9. 按需检查公网出口
 
-首次安装默认关闭自动联网。需要核对代理出口时，先确认 ClaudeSafe 配置、DigiLink、网络环境和 Firefox 防火墙均通过检查。缺少防火墙保护时可跳过此项。
+安心灯首次安装默认关闭自动联网。此开关只控制安心灯定时请求，专用 Firefox 启动时仍会打开第三方检测页。需要核对代理出口时，先确认 ClaudeSafe 配置、DigiLink、网络环境和 Firefox 防火墙均通过检查。缺少防火墙保护时可跳过此项。
 
 1. 在安心灯打开「网络链路 → 公网出口」。预期地区默认美国 US，按实际期望改选。不需要比较地区时选「仅显示」。
 2. 只想知道代理能否访问测试站和出口地区，点「Cloudflare 检查一次」。需要比较临时 Firefox、IPv4、IPv6 和 DNS 时，选「Firefox 深度检测」，其中已包含 Cloudflare 查询。深度检测还会访问 IP.SB、bash.ws 及测试子域名。各服务可见测试出口 IP，bash.ws 还可见 DNS 解析器地址。
@@ -117,6 +130,7 @@ flowchart TD
 
 ## 10. 登录和日常使用
 
-处理红灯和关键未知项，确认满足使用条件。双击「Claude 安心使用」打开专用窗口，核对 [Claude 官网](https://claude.ai/) 域名。本人完成密码、邮件、验证码和付款。先试一句不含隐私的问题。上传文件和启用连接器前核对授权范围。
-
-日常先连接 DigiLink，再检查安心灯，最后打开专用入口。用完先关 Claude 页面，再更改网络。程序、代理模式、节点、系统或规则更新后复查。
+1. 连接 DigiLink，查看安心灯，处理红灯和关键未知项。双击「Claude 安心使用」。桌面入口先做本机预检，通过后只把 `https://ip.net.coffee/claude/` 交给专用 Firefox 打开。已有专用窗口时切回该窗口，核对地址栏。
+2. 查看出口地区、DNS 与 WebRTC。**检测页属于第三方**，网站可见出口 IP 和浏览器信息，还可能请求 Claude 相关站点测试可用性。评分不能保证账号安全。请勿在检测页填写登录信息。
+3. 自己确认后，在**同一个专用窗口**按 Ctrl+L，输入 `claude.ai` 并回车。无需在安心灯或检测页勾选，启动器不会自动跳转。核对地址栏中的官方域名，再由本人完成登录、邮件验证或付款。
+4. 先试一句不含隐私的问题。上传文件和启用连接器前核对授权范围。用完先关 Claude 页面，再更改网络。程序、代理模式、节点、系统或规则更新后复查。

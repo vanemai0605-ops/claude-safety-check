@@ -44,9 +44,10 @@ description: 检查 Windows 上的 ClaudeSafe Firefox、DigiLink、DNS、WebRTC 
 
 1. 按[首次流程和流程图](references/first-use-guide.md)核对实际使用资格、时区、语言和键盘。只按真实使用需要调整设备，不根据 IP 数据库伪装所在位置。
 2. 从 Mozilla 官方来源安装 Firefox。先核实 DigiLink 本机 HTTP 代理端口，再按用户要求创建独立配置。`.\scripts\Install-ClaudeFirefox.ps1 -ProxyPort 7892 -WhatIf` 用于预演。端口以实际值为准。写入前说明对专用配置和桌面入口的影响。不关闭正在使用的窗口。
-3. 缺少入口或旧版入口直开网页时使用 `-ShortcutOnly` 保留偏好。已有 Firefox 防火墙保护时保留 `-RequireFirewall`。用 `-CheckOnly -DesktopEntry` 验证入口，`-LocalCheck` 用于专用配置空闲时打开本机自检页。自检页只检查 WebRTC 接口。
+3. 首次安装将检测页设为专用主页。升级旧版用 `.\scripts\Install-ClaudeFirefox.ps1 -StartupOnly -WhatIf` 预览，确认后去掉 `-WhatIf`。专用窗口开着时也可只更新受管 `user.js` 的启动设置，保留注释、其他设置和会话数据，不改 `prefs.js` 或当前网页。提醒用户保存工作，完全退出专用 Firefox 再从专用入口打开后生效。若已自定义，先核对差异。缺少入口或旧快捷方式直接打开 Claude 时，另用 `-ShortcutOnly` 修复入口，此选项不迁移主页。已有 Firefox 防火墙保护时保留 `-RequireFirewall`。用 `-CheckOnly -DesktopEntry` 验证入口，`-LocalCheck` 用于专用配置空闲时打开本机 WebRTC 自检页。
 4. 询问用户是否需要调整 IPv6，先说明可能影响。没有授权时保留原设置。仅经用户同意，在目标 Firefox 中进行第三方出口、DNS 和 WebRTC 检测，提醒站点会收到请求。第三方评分不能判定账号资格。
-5. 使用专用入口前先说明红灯和关键未知项。确认官方支持范围后引导用户亲自完成登录、验证码和付款。不要收取、转录或保存这些内容。
+5. 使用专用入口前先说明红灯和关键未知项。「Claude 安心使用」经本机预检后默认只打开 `https://ip.net.coffee/claude/`。该第三方网站可见出口 IP 和浏览器信息，还可能请求 Claude 相关站点检查可用性。此行为独立于安心灯定时检测。不要把检测页评分当作账号资格或安全保证。
+6. 引导用户查看出口地区、DNS 和 WebRTC。本人确认后，在同一专用窗口按 Ctrl+L，手动输入 `claude.ai` 并回车。无需勾选，不代为跳转或登录。核对网址和官方支持范围后，由本人完成登录、验证码和付款。不要在检测页输入凭据，不收取、转录或保存这些内容。
 
 ## 防火墙与断线验收
 
