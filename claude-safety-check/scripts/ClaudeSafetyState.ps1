@@ -116,7 +116,7 @@ function Save-ClaudeConfirmationState([string]$Path,$State){
 
 function Add-ClaudeLampHistory {
     param($State,[string]$Signature,[long]$Now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
-    if($Signature -cnotmatch '\A[GRU]{7}\z'){throw 'Invalid lamp signature.'}
+    if($Signature -cnotmatch '\A(?:[GRU]{4}|[GRU]{7})\z'){throw 'Invalid lamp signature.'}
     if($State.history.Count -and $State.history[0].lamps -ceq $Signature){return $false}
     $State.history=@(@{utc=$Now;lamps=$Signature})+@($State.history | Select-Object -First 29)
     return $true
@@ -135,7 +135,7 @@ function Read-ClaudeLightPreferences([string]$Path){
             if($null -ne $data.$coord -and [Math]::Abs([double]$data.$coord) -lt 100000){$ui[$coord]=[int]$data.$coord}
         }
         foreach($row in @($data.history | Select-Object -First 30)){
-            if($row.lamps -is [string] -and $row.lamps -cmatch '\A[GRU]{7}\z' -and
+            if($row.lamps -is [string] -and $row.lamps -cmatch '\A(?:[GRU]{4}|[GRU]{7})\z' -and
                 [long]$row.utc -gt 0 -and [long]$row.utc -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()){
                 $ui.history+=@{utc=[long]$row.utc;lamps=$row.lamps}
             }

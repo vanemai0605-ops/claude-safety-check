@@ -72,6 +72,7 @@ $script:manualState=New-ClaudeConfirmationState
 $script:lightPath=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ClaudeSafety\Light\preferences.json'
 $script:lightPreferences=@{compact=$false;chatOnly=$false;history=@();left=$null;top=$null}
 $script:chatSkipped=@('账号与付款','Claude Code','第三方内容')
+$script:chatCategories=@($categoryOrder | Where-Object {$_ -notin $script:chatSkipped})
 $script:skipColor='#B8C3D2'
 $script:stateMessage=''
 if(-not $SelfTest){
@@ -154,9 +155,8 @@ function Get-LampDescription([string]$status){
 # Full dashboard. It is created once but remains hidden until the user asks for details.
 $window=New-Object Windows.Window
 $window.Title='Claude 安心检查 · 完整界面'
-$window.MinWidth=750; $window.MinHeight=588
+$window.MinWidth=750
 $window.Width=[math]::Min(980.0,[Windows.SystemParameters]::WorkArea.Width)
-$window.Height=[math]::Min(758.0,[Windows.SystemParameters]::WorkArea.Height)
 $window.Background=Get-Brush '#11151C'
 $window.WindowStartupLocation='CenterScreen'
 
@@ -187,10 +187,10 @@ $testButton.IsEnabled=$false
 $guideButton=New-ToolbarButton '使用前后'
 $guideButton.ToolTip='查看连接、外链核对与退出顺序。打开说明不会启动检测。'
 $summary=New-Object Windows.Controls.TextBlock; $summary.FontSize=14; $summary.Margin='0,0,0,9'; $summary.Foreground='White'; $summary.TextWrapping='Wrap'; $header.Children.Add($summary)|Out-Null
-$cards=New-Object Windows.Controls.Primitives.UniformGrid; $cards.Columns=2; $cards.Rows=4; $root.Children.Add($cards)|Out-Null
+$cards=New-Object Windows.Controls.Primitives.UniformGrid; $cards.Columns=2; $root.Children.Add($cards)|Out-Null
 
 $script:guideSteps=[ordered]@{
-    '1   先选范围，再看网络'='「只用网页聊天」只检查设备、浏览器、网络和隐私。浅灰的按需项目已跳过，取消勾选即可恢复完整检查。连接 DigiLink 后点「重新检查」，核对代理、防火墙与专用配置。'
+    '1   先选范围，再看网络'='「只用网页聊天」只显示设备、浏览器、网络和隐私四盏灯。取消勾选即可恢复七盏灯。连接 DigiLink 后点「重新检查」，核对代理、防火墙与专用配置。'
     '2   按需查出口'='在「网络链路 → 公网出口」选择预期地区或「仅显示」。点「Cloudflare 检查一次」查代理出口。需要核对 IPv4、IPv6 和 DNS 时，再点「Firefox 深度检测」。第三方会看到测试出口。'
     '3   需要打开外部链接时'='切回完整检查，在「浏览器隔离」中点「打开本机测试链接」。在打开的 Firefox 窗口按 Ctrl+L，输入 about:support，核对配置文件夹是否为 ClaudeSafe。打开了其他浏览器或配置时，先别在里面登录。'
     '4   断线时先停用'='本机代理端口消失时，安心灯只告警，不会替你退出 Claude。端口仍在也可能发生上游断线。要验证保护效果，先保存工作并关闭 Claude，再按「断线实测」的提示操作。'
@@ -662,12 +662,8 @@ function Add-CategoryCard([string]$category,$items){
     $resultText=if($action){"发现 $action 项需要处理"}elseif($manual){"有 $manual 项待人工核对"}elseif($indeterminate){"有 $indeterminate 项无法确定"}elseif($confirmed){"含 $confirmed 项人工确认，详情可查有效期"}elseif($pass){'已检查的项目有明确通过证据'}elseif($na -eq $items.Count){'当前环境不使用此功能'}else{'仅完成状态盘点，不作安全结论'}
     $concern=Get-FirstConcern $items
     $session=$items | Where-Object id -eq 'firefox-session'
-    $skipped=$script:latestReport.chatOnly -and $category -in $script:chatSkipped -and $na -eq $items.Count
     if($concern){
         $resultText="$($concern.title) · $(Get-ActionHint $concern)"
-    }elseif($skipped){
-        $badgeLabel='按需 · 已跳过'; $badgeColor=$script:skipColor
-        $resultText='需要此项时取消勾选「只用网页聊天」。'
     }elseif($session){$resultText=$session.summary}
 
     $border=New-Object Windows.Controls.Border; $border.Background=Get-Brush '#1B222D'; $border.CornerRadius=9; $border.Padding='12,8'; $border.Margin='0,0,8,8'
@@ -675,18 +671,16 @@ function Add-CategoryCard([string]$category,$items){
     $top=New-Object Windows.Controls.DockPanel; $body.Children.Add($top)|Out-Null
     $badge=New-Object Windows.Controls.Border; $badge.Background=Get-Brush $badgeColor; $badge.CornerRadius=10; $badge.Padding='8,3'; $badge.HorizontalAlignment='Right'; [Windows.Controls.DockPanel]::SetDock($badge,'Right'); $top.Children.Add($badge)|Out-Null
     $badgeText=New-Object Windows.Controls.TextBlock; $badgeText.Text=$badgeLabel; $badgeText.Foreground='White'; $badgeText.FontWeight='Bold'; $badge.Child=$badgeText
-    if($skipped){$badgeText.Foreground=Get-Brush '#17202B'}
     $heading=New-Object Windows.Controls.TextBlock; $heading.Text=$categoryNames[$category]; $heading.FontSize=19; $heading.FontWeight='SemiBold'; $heading.Foreground='White'; $top.Children.Add($heading)|Out-Null
     $heading.ToolTip=$categoryHints[$category]
     $hint=New-Object Windows.Controls.TextBlock; $hint.Text=$categoryHints[$category]; $hint.TextTrimming='CharacterEllipsis'; $hint.Margin='0,3,0,2'; $hint.Foreground=Get-Brush '#AEB7C4'; $body.Children.Add($hint)|Out-Null
-    if($window.Height -lt 665){$hint.Visibility='Collapsed'}
+    if($cards.ActualHeight -lt 118*$cards.Rows){$hint.Visibility='Collapsed'}
     $result=New-Object Windows.Controls.TextBlock; $result.Text=$resultText; $result.TextTrimming='CharacterEllipsis'; $result.Margin='0,3'; $result.ToolTip=$resultText; $result.Foreground=Get-Brush $(if($action){$badgeColor}else{'#D7DCE3'}); $body.Children.Add($result)|Out-Null
     $bottom=New-Object Windows.Controls.DockPanel; $body.Children.Add($bottom)|Out-Null
     $button=New-DashboardButton; $button.Content='查看详情'; $button.Tag=$category; $button.Margin='6,0,0,0'; $button.Padding='10,3'; $button.Background=Get-Brush '#2A3442'; $button.Foreground='White'; $button.BorderThickness=0
     $button.Add_Click({param($sender,$eventArgs) Show-CategoryDetails ([string]$sender.Tag)})
     [Windows.Controls.DockPanel]::SetDock($button,'Right'); $bottom.Children.Add($button)|Out-Null
     $counts=New-Object Windows.Controls.TextBlock; $counts.Text="自动 $pass · 人工 $confirmed · 待核 $manual · 未知 $indeterminate · 说明 $info · 不适用 $na"; $counts.FontSize=11; $counts.TextTrimming='CharacterEllipsis'; $counts.ToolTip=$counts.Text; $counts.VerticalAlignment='Center'; $counts.Foreground=Get-Brush '#AEB7C4'; $bottom.Children.Add($counts)|Out-Null
-    if($skipped){$counts.Text="跳过 $na 项 · 查看原因";$counts.ToolTip=$counts.Text}
     $border.Tag=$hint
     $cards.Children.Add($border)|Out-Null
 }
@@ -695,7 +689,7 @@ function Update-FullDashboard {
     $cards.Children.Clear()
     $online=Get-OnlineNotice
     $subtitle.Text=if($script:lightPreferences.chatOnly){
-        if($online){"只查设备、浏览器、网络、隐私 · $online"}else{'只查设备、浏览器、网络、隐私 · 其余 3 类按需跳过'}
+        if($online){"网页聊天 · $online"}else{'仅检查设备、浏览器、网络和隐私'}
     }elseif($online){$online}else{'绿灯有证据，红灯需处理，灰灯未知或不适用'}
     $subtitle.ToolTip=$subtitle.Text
     if(-not $script:latestReport){
@@ -715,10 +709,9 @@ function Update-FullDashboard {
         }else{'已核对适用项目，详情可查证据来源。'}
     $summary.Text="$readinessText $($script:stateMessage)`n自动通过 $($report.counts.pass) · 人工确认 $($report.counts.confirmed) · 待核对 $($report.counts.manual) · 无法确定 $($report.counts.indeterminate) · 需处理 $red   |   $stamp"
     $hasGray=$false
-    foreach($category in $categoryOrder){
+    foreach($category in $script:visibleCategories){
         $items=@($report.checks | Where-Object category -eq $category)
-        $skipGroup=$report.chatOnly -and $category -in $script:chatSkipped -and -not @($items | Where-Object status -ne 'na').Count
-        if(-not $skipGroup -and (Get-LampStatus $items) -eq 'unknown'){$hasGray=$true}
+        if((Get-LampStatus $items) -eq 'unknown'){$hasGray=$true}
         Add-CategoryCard $category $items
     }
     $summary.Foreground=Get-Brush $(if($red){$lampColors.risk}elseif($hasGray -or $script:auditRunning -or $report.readiness -ne 'proceed-with-limits' -or $script:stateMessage){'#AEB7C4'}else{$lampColors.pass})
@@ -735,7 +728,7 @@ function Show-FullDashboard {
 $floating=New-Object Windows.Window
 $script:floatingWindow=$floating
 $floating.Title='Claude 安心灯'
-$floating.Width=445; $floating.SizeToContent='Height'
+$floating.SizeToContent='Height'
 $floating.WindowStyle='None'; $floating.ResizeMode='NoResize'; $floating.AllowsTransparency=$true
 $floating.Background=[Windows.Media.Brushes]::Transparent; $floating.Topmost=$true; $floating.ShowInTaskbar=$false
 $floating.WindowStartupLocation='Manual'
@@ -764,7 +757,7 @@ $grip.Visibility='Collapsed'; $row.Children.Add($grip)|Out-Null
 $expand=New-DashboardButton; $expand.Content='＋'; $expand.Width=20; $expand.Height=20; $expand.ToolTip='展开安心灯'
 $expand.Foreground='White'; $expand.Background=Get-Brush '#2A3442'; $expand.BorderThickness=0; $expand.Visibility='Collapsed'
 [Windows.Controls.DockPanel]::SetDock($expand,'Right'); $row.Children.Add($expand)|Out-Null
-$lampGrid=New-Object Windows.Controls.Primitives.UniformGrid; $lampGrid.Columns=7; $lampGrid.Margin='0,6,0,0'; $row.Children.Add($lampGrid)|Out-Null
+$lampGrid=New-Object Windows.Controls.Primitives.UniformGrid; $lampGrid.Rows=1; $row.Children.Add($lampGrid)|Out-Null
 foreach($category in $categoryOrder){
     $button=New-DashboardButton; $button.Tag=$category; $button.Background=[Windows.Media.Brushes]::Transparent; $button.BorderThickness=0; $button.Padding='1'; $button.Cursor='Hand'
     $stack=New-Object Windows.Controls.StackPanel; $button.Content=$stack
@@ -772,7 +765,6 @@ foreach($category in $categoryOrder){
     $text=New-Object Windows.Controls.TextBlock; $text.Text=$categoryShort[$category]; $text.HorizontalAlignment='Center'; $text.Margin='0,2,0,0'; $text.FontSize=10; $text.Foreground=Get-Brush '#D7DCE3'; $stack.Children.Add($text)|Out-Null
     $button.ToolTip="$($categoryNames[$category])：等待检查。点击打开完整界面。"
     $button.Add_Click({Show-FullDashboard})
-    $lampGrid.Children.Add($button)|Out-Null
     $script:lights[$category]=[pscustomobject]@{Button=$button;Dot=$dot;Label=$text}
 }
 
@@ -786,6 +778,22 @@ function Save-LightPreferences {
     catch{$historyButton.ToolTip='未能保存灯色记录或窗口位置。'}
 }
 
+function Set-DashboardScope {
+    $chat=$script:lightPreferences.chatOnly
+    $script:visibleCategories=if($chat){$script:chatCategories}else{$categoryOrder}
+    $lampGrid.Children.Clear()
+    $lampGrid.Columns=$script:visibleCategories.Count
+    foreach($category in $script:visibleCategories){
+        $lampGrid.Children.Add($script:lights[$category].Button)|Out-Null
+    }
+    $overallDot.Visibility=if($chat){'Collapsed'}else{'Visible'}
+    $cards.Rows=[math]::Ceiling($script:visibleCategories.Count/$cards.Columns)
+    $window.MinHeight=if($chat){452}else{588}
+    $height=if($chat){500.0}else{758.0}
+    $window.Height=[math]::Min($height,[Windows.SystemParameters]::WorkArea.Height)
+    Set-LightLayout
+}
+
 function Set-LightLayout {
     $small=$script:lightPreferences.compact -and -not $script:watchAlert
     $main=if($small){'Collapsed'}else{'Visible'}
@@ -793,7 +801,9 @@ function Set-LightLayout {
     $floatHeader.Visibility=$main
     $grip.Visibility=$extra; $expand.Visibility=$extra
     $lampGrid.Margin=if($small){'0'}else{'0,6,0,0'}
-    $floating.Width=if($small){218}else{445}
+    $floating.Width=if($script:lightPreferences.chatOnly){
+        if($small){152}else{310}
+    }elseif($small){218}else{445}
     foreach($lamp in $script:lights.Values){$lamp.Label.Visibility=$main}
     if(-not $floating.IsVisible){return}
     $floating.UpdateLayout()
@@ -816,17 +826,18 @@ function Switch-LightLayout([bool]$small){
 }
 
 function Get-LightHistoryText {
-    $history=$script:lightPreferences.history
-    $lines=@('仅在本机保存灯色和时间。灰灯包括未知、未验证、不适用和按需跳过。','')
+    # Legacy entries always have seven positions. Never compare those indices to four-light entries.
+    $history=@($script:lightPreferences.history | Where-Object {$_.lamps.Length -eq $script:visibleCategories.Count})
+    $lines=@('仅显示当前模式的记录。灯色和时间只保存在本机。','')
     if(-not $history.Count){$lines+='暂无记录。'}
     for($i=0;$i -lt $history.Count;$i++){
         $entry=$history[$i]
         $time=[DateTimeOffset]::FromUnixTimeSeconds($entry.utc).ToLocalTime().ToString('MM-dd HH:mm:ss')
         $letters=$entry.lamps
-        $changed=@(for($j=0;$j -lt 7;$j++){
+        $changed=@(for($j=0;$j -lt $script:visibleCategories.Count;$j++){
             if($i+1 -ge $history.Count -or $letters[$j] -ne $history[$i+1].lamps[$j]){
                 $color=switch($letters[$j]){'G'{'绿'};'R'{'红'};default{'灰'}}
-                $categoryShort[$categoryOrder[$j]]+$color
+                $categoryShort[$script:visibleCategories[$j]]+$color
             }
         })
         $totals=@('G','R','U' | ForEach-Object {[regex]::Matches($letters,$_).Count})
@@ -837,7 +848,7 @@ function Get-LightHistoryText {
 
 function Show-LightHistory {
     $dialog=New-Object Windows.Window
-    $dialog.Title='安心灯 · 最近 30 次灯色变化'; $dialog.Width=640; $dialog.Height=465
+    $dialog.Title='安心灯 · 灯色记录'; $dialog.Width=640; $dialog.Height=465
     $dialog.Owner=$window; $dialog.WindowStartupLocation='CenterOwner'; $dialog.Background=Get-Brush '#11151C'
     $scroller=New-Object Windows.Controls.ScrollViewer; $scroller.VerticalScrollBarVisibility='Auto'
     $block=New-Object Windows.Controls.TextBlock; $block.Margin='18'; $block.Foreground='White'; $block.FontSize=14
@@ -854,35 +865,32 @@ function Update-FloatingWindow {
             $lamp.Dot.Fill=$overallDot.Fill
             $lamp.Button.ToolTip=$script:auditMessage
         }
-        $floatState.Text=if($script:auditRunning){'检查中…'}else{'结果已失效，点击 ↻ 重试'}
+        $floatState.Text=if($script:auditRunning){'检查中…'}else{'请点 ↻ 重试'}
         $floatState.ToolTip=$script:auditMessage
         $floatState.Foreground=Get-Brush '#AEB7C4'
-        if(-not $script:auditRunning -and (Add-ClaudeLampHistory $script:lightPreferences 'UUUUUUU')){Save-LightPreferences}
+        if(-not $script:auditRunning -and (Add-ClaudeLampHistory $script:lightPreferences ('U'*$script:visibleCategories.Count))){Save-LightPreferences}
         return
     }
-    $red=0; $green=0; $gray=0; $skipped=0; $signature=''
-    foreach($category in $categoryOrder){
+    $red=0; $green=0; $gray=0; $signature=''
+    foreach($category in $script:visibleCategories){
         $items=@($script:latestReport.checks | Where-Object category -eq $category)
         $status=Get-LampStatus $items
         if($status -eq 'risk'){$red++;$signature+='R'}elseif($status -eq 'pass'){$green++;$signature+='G'}else{$gray++;$signature+='U'}
         $lamp=$script:lights[$category]
         $lamp.Dot.Fill=Get-Brush $lampColors[$status]
-        if($script:latestReport.chatOnly -and $category -in $script:chatSkipped -and
-           -not @($items | Where-Object status -ne 'na').Count){
-            $skipped++
-            $lamp.Dot.Fill=Get-Brush $script:skipColor
-            $lamp.Button.ToolTip="$($categoryNames[$category]) · 网页聊天模式按需跳过。点开详情可查看原因。"
-            continue
-        }
         $manual=@($items | Where-Object {-not $_.automated -and $_.status -eq 'pass'}).Count
         $evidence=if($manual){"含 $manual 项人工确认。"}else{''}
         $lamp.Button.ToolTip="$($categoryNames[$category]) · $(Get-LampDescription $status)。$evidence"
         $session=$items | Where-Object id -eq 'firefox-session'
         if($session){$lamp.Button.ToolTip += "`n$($session.summary)"}
     }
-    $overall=if($red){'risk'}elseif($gray -gt $skipped -or -not $green){'unknown'}else{'pass'}
+    $overall=if($red){'risk'}elseif($gray -or -not $green){'unknown'}else{'pass'}
     $overallDot.Fill=Get-Brush $lampColors[$overall]
-    $floatState.Text=if($script:watchAlert){'代理异常，请检查'}elseif($script:auditRunning){'复查中 · 上次结果'}elseif($red){"$red 个红灯，需要处理"}elseif($skipped){"网页 · 绿 $green 灰 $($gray-$skipped) 跳过 $skipped"}elseif($gray){"$green 个绿灯，$gray 个灰灯"}elseif($script:latestReport.counts.confirmed){"7 个绿灯，含人工确认"}else{'7 类均有通过证据'}
+    $floatState.Text=if($script:lightPreferences.chatOnly){
+        if($script:watchAlert){'代理异常'}elseif($script:auditRunning){'复查中…'}
+        elseif($red){"$red 红 · 待处理"}elseif($gray){"$green 绿 · $gray 灰"}
+        elseif($script:latestReport.counts.confirmed){"$green 绿 · 含人工"}else{"$green 个绿灯"}
+    }elseif($script:watchAlert){'代理异常，请检查'}elseif($script:auditRunning){'复查中 · 上次结果'}elseif($red){"$red 个红灯，需要处理"}elseif($gray){"$green 个绿灯，$gray 个灰灯"}elseif($script:latestReport.counts.confirmed){"$green 个绿灯，含人工确认"}else{"$green 类均有通过证据"}
     $floatState.Foreground=Get-Brush $(if($script:auditRunning -and -not $script:watchAlert){'#AEB7C4'}else{$lampColors[$overall]})
     $stamp=([datetime]$script:latestReport.generatedAt).ToLocalTime().ToString('HH:mm:ss')
     $auto=if($autoRefresh.IsChecked){'每 60 秒复查'}else{'自动复查已暂停'}
@@ -957,6 +965,7 @@ function Set-ChatScope([bool]$enabled){
     $script:latestReport=$null
     $script:egressCache.Clear()
     $script:expiredRows.Clear()
+    Set-DashboardScope
     Save-LightPreferences
     if(-not $SelfTest){Run-Audit}
 }
@@ -983,6 +992,9 @@ function Run-Audit {
             $start.Arguments+=" -ConfigPath `"$($file.FullName)`""
         }
         $start.WindowStyle='Hidden'; $start.CreateNoWindow=$true; $start.UseShellExecute=$false
+        # Let Windows PowerShell locate its own modules. An inherited PowerShell 7
+        # search path can hide 5.1's Get-FileHash and invalidate the WebRTC check.
+        $start.EnvironmentVariables.Remove('PSModulePath')
         $start.RedirectStandardOutput=$true; $start.RedirectStandardError=$true
         $start.StandardOutputEncoding=[Text.UTF8Encoding]::new($false,$true)
         $script:auditClock=[Diagnostics.Stopwatch]::StartNew()
@@ -1020,6 +1032,7 @@ function Receive-Audit {
         $ids=@{}
         foreach($item in $report.checks){
             if(-not $item.id -or $ids.ContainsKey($item.id) -or $item.category -notin $categoryOrder){throw 'Invalid item.'}
+            if($item.category -notin $script:visibleCategories -and $item.status -ne 'na'){throw 'Unexpected active item outside check scope.'}
             $ids[$item.id]=$true
         }
         foreach($cat in $categoryOrder){
@@ -1173,11 +1186,12 @@ $dragArea.Add_MouseLeftButtonDown({
 })
 $closeFloat.Add_Click({$floating.Close()})
 $cards.Add_SizeChanged({
-    $hintVisibility=if($cards.ActualHeight -lt 472){'Collapsed'}else{'Visible'}
+    $hintVisibility=if($cards.ActualHeight -lt 118*$cards.Rows){'Collapsed'}else{'Visible'}
     foreach($card in $cards.Children){if($card.Tag){$card.Tag.Visibility=$hintVisibility}}
 })
 $window.Add_Closing({param($sender,$eventArgs) if(-not $script:shuttingDown){$eventArgs.Cancel=$true; $sender.Hide()}})
 
+Set-DashboardScope
 if($SelfTest){
     $script:detailPanel=New-Object Windows.Controls.StackPanel
     $script:detailCategory='网络链路'
@@ -1186,7 +1200,7 @@ if($SelfTest){
         while($script:auditRunning){Start-Sleep -Milliseconds 125; Receive-Audit}
         if(-not $script:latestReport){throw "$($script:auditMessage) $($script:testFailure)"}
         $size=$script:detailPanel.Children.Count
-        if($cards.Children.Count -ne 7 -or $script:lights.Count -ne 7 -or $size -lt 1){throw 'Rendering check failed.'}
+        if($cards.Children.Count -ne 7 -or $lampGrid.Children.Count -ne 7 -or $size -lt 1){throw 'Rendering check failed.'}
         $sampleCount=$script:latestReport.checks.Count
         if($script:egressAuto -or $script:egressRequested -or $script:browserAuto -or $script:browserRequested -or
             $script:latestReport.mode -ne 'offline-local' -or $script:testEgressControls.deepAuto.IsChecked -or
@@ -1237,21 +1251,52 @@ if($SelfTest){
         Update-AllViews
         $titleRow.Measure([Windows.Size]::new(690,[double]::PositiveInfinity))
         $titleRow.Arrange([Windows.Rect]::new(0,0,690,$titleRow.DesiredSize.Height))
-        if($cards.Children.Count -ne 7 -or $chatOnlyBox.ActualWidth -lt 75 -or $subtitle.ActualWidth -lt 290 -or
-           $floatState.Text -notmatch '跳过 3' -or (Get-FirstConcern $testRows) -or
+        if($cards.Children.Count -ne 4 -or $cards.Rows -ne 2 -or $chatOnlyBox.ActualWidth -lt 75 -or $subtitle.ActualWidth -lt 290 -or
+           $lampGrid.Columns -ne 4 -or $lampGrid.Children.Count -ne 4 -or $overallDot.Visibility -ne 'Collapsed' -or
+           ($lampGrid.Children.Tag -join ',') -ne '设备环境,浏览器隔离,网络链路,定位权限' -or
+           $floatState.Text -ne '4 个绿灯' -or (Get-FirstConcern $testRows) -or
            $overallDot.Fill.Color -ne (Get-Brush $lampColors.pass).Color -or
-           @($script:lights.Values|Where-Object {$_.Button.ToolTip -match '按需跳过'}).Count -ne 3){
+           $script:lightPreferences.history[0].lamps -cne 'GGGG' -or (Get-LightHistoryText) -match '账号|Code|第三方'){
             throw 'Chat mode scope or narrow title bar check failed'
         }
+        $testRows[3].status='unknown'
+        Update-ClaudeSafetyReport $script:latestReport
+        Update-AllViews
+        if($floatState.Text -ne '3 绿 · 1 灰' -or $script:lightPreferences.history[0].lamps -cne 'GGUG' -or
+            (Get-LightHistoryText) -notmatch '网络灰'){throw 'Incorrect chat counts or history'}
+        $shell.Measure([Windows.Size]::new($floating.Width,[double]::PositiveInfinity))
+        $shell.Arrange([Windows.Rect]::new(0,0,$floating.Width,$shell.DesiredSize.Height))
+        if($floating.Width -ne 310 -or $dragArea.ActualWidth -lt $floatState.Margin.Left+$floatState.ActualWidth+$floatTitle.ActualWidth -or
+            $lampGrid.Children[0].ActualWidth -lt 50 -or $script:lights['浏览器隔离'].Label.ActualWidth -lt 25){
+            throw 'Chat header or lamp labels clipped'
+        }
+        Switch-LightLayout $true
+        if($floating.Width -ne 152 -or $floatHeader.Visibility -ne 'Collapsed' -or $lampGrid.Children.Count -ne 4 -or
+           $script:lights['网络链路'].Label.Visibility -ne 'Collapsed'){throw 'Compact chat mode failed'}
+        $script:watchAlert='测试'
+        $testRows[3].status='review'
+        Set-LightLayout
+        Update-ClaudeSafetyReport $script:latestReport
+        Update-AllViews
+        if($floating.Width -ne 310 -or $floatHeader.Visibility -ne 'Visible' -or $floatState.Text -ne '代理异常' -or
+           $script:lightPreferences.history[0].lamps -cne 'GGRG' -or $lampGrid.Children.Count -ne 4){throw 'Chat alert failed'}
+        $script:watchAlert=''
+        Switch-LightLayout $false
         $testRows[0].id='external-link-test'
         $skipPanel=New-Object Windows.Controls.StackPanel
         Add-DetailCard $skipPanel $testRows[0]
         if(@($skipPanel.Children[0].Child.Children|Where-Object {$_ -is [Windows.Controls.Button]}).Count){throw 'Skipped external test button visible'}
+        $script:latestReport=$null
+        Update-AllViews
+        if($script:lightPreferences.history[0].lamps -cne 'UUUU' -or $lampGrid.Children.Count -ne 4){throw 'Stale chat result retained'}
         Set-ChatScope $false
-        if($chatOnlyBox.IsChecked -or (Get-ChatArgument) -or $script:latestReport){throw 'Failed to return to full mode'}
+        if($chatOnlyBox.IsChecked -or (Get-ChatArgument) -or $script:latestReport -or $lampGrid.Children.Count -ne 7 -or
+           $lampGrid.Columns -ne 7 -or $floating.Width -ne 445 -or $overallDot.Visibility -ne 'Visible' -or
+           $cards.Rows -ne 4 -or (Get-LightHistoryText) -notmatch '账号[红绿灰]'){throw 'Failed to return to full mode'}
         $script:latestReport=$initialReport; $script:watchAlert=$initialAlert
         Update-AllViews
-        'PASS chat-only switch, skipped categories, narrow title, local refresh and return to full mode'
+        if($cards.Children.Count -ne 7){throw 'Missing full mode cards'}
+        'PASS four chat lights and cards, narrow title, compact mode, proxy alert, history, stale data and full mode restoration'
         # Measure at less than the minimum detail window width, including the scroll bar.
         $script:detailPanel.Measure([Windows.Size]::new(530,[double]::PositiveInfinity))
         $script:detailPanel.Arrange([Windows.Rect]::new(0,0,530,$script:detailPanel.DesiredSize.Height))

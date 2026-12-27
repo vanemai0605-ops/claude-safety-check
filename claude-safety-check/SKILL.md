@@ -1,6 +1,6 @@
 ---
 name: claude-safety-check
-description: 检查 Windows 上的 ClaudeSafe Firefox、DigiLink、DNS、WebRTC 和防火墙。适用于首次配置 Claude、恢复专用入口、查看七类三色安心灯、排查断线直连和更新后复核。支持按需核对多站点出口、IPv4、IPv6 和 DNS 解析器，按程序预演防火墙、独立断线实测与回退。
+description: 检查 Windows 上的 ClaudeSafe Firefox、DigiLink、DNS、WebRTC 和防火墙。适用于首次配置 Claude、恢复专用入口、查看三色安心灯、排查断线直连和更新后复核。支持按需核对多站点出口、IPv4、IPv6 和 DNS 解析器，按程序预演防火墙、独立断线实测与回退。
 ---
 
 # Claude 安心检查
@@ -16,12 +16,12 @@ description: 检查 Windows 上的 ClaudeSafe Firefox、DigiLink、DNS、WebRTC 
 .\scripts\Open-ClaudeSafe.ps1 -DesktopEntry -CheckOnly
 ```
 
-- 对明确只从专用 Firefox 进入、只使用网页聊天的用户，用 `Collect-ClaudeSafety.ps1 -ChatOnly`，需要断线预检也加 `-ChatOnly`。安心灯完整界面右上角「只用网页聊天」可在本机记住。按需项目不要计为通过，不要求为它们改变系统设置。用到邮件链接、账号付款、连接器或开发工具时再切回完整检查。
+- 对明确只从专用 Firefox 进入、只使用网页聊天的用户，用 `Collect-ClaudeSafety.ps1 -ChatOnly`，需要断线预检也加 `-ChatOnly`。勾选安心灯完整界面右上角的「只用网页聊天」后，悬浮窗和主界面只显示设备、浏览器、网络、隐私四类，本机会记住选择。跳过的类别不计入灯色统计，不要求为它们改变系统设置。用到邮件链接、账号付款、连接器或开发工具时再取消勾选，恢复七类完整检查。
 - 常规检查保持离线。一个检查请求不包含打开网站、关闭程序、断开代理、修改系统设置或登录。需要图形界面时执行 `.\scripts\Show-ClaudeSafetyDashboard.ps1`，加 `-Full` 直接看完整界面。
 - 检查前确认目标是网页、桌面版还是 Claude Code。网页窗口在地址栏输入 `about:support` 核对配置目录。不能靠锁文件、进程名或其他浏览器的检测结果判定当前标签页。
 - 离线检查会核对防火墙、最近校时、当前 Firefox 保护、扩展代理权限和保存的站点定位授权。WebRTC 运行检查可自动启动隐藏的临时 Firefox，用本机回环测试，保留用户窗口和人工确认。不要据此断言已安装最新版本、当前时钟准确或已登录页面没有泄露。
 - 用户主动选择时可在「设备环境 → 系统时区」保存或清除本机语言和时区预设。指定 `-ConfigPath` 时停用本机预设。只比较期望值，不修改 Windows。
-- 按[检查模型](references/check-model.md)解释七类结果。明确区分自动检查、独立实测、人工确认、纯说明和不适用。灰色保留未知。网络代理、DNS、WebRTC、系统定位、网页授权分别判断。
+- 按[检查模型](references/check-model.md)解释当前模式下的结果。明确区分自动检查、独立实测、人工确认、纯说明和不适用。灰色保留未知。网络代理、DNS、WebRTC、系统定位、网页授权分别判断。
 - 仅在用户需要保存报告时用 `-OutputPath` 并选择新的私人路径。`-Json` 供本机界面使用，含内部标识。不要分享原始日志、付款资料、账号、令牌、完整地址、对话或用户目录。区分授权能力、实际调用及传入对话的内容。
 
 ## 解释容易混淆的结果

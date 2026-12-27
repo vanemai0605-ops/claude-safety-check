@@ -133,6 +133,17 @@ try{
     $ui=Read-ClaudeLightPreferences $uiPath
     Assert-SafetyState ($ui.compact -and $ui.history.Count -eq 30 -and $ui.history[0].lamps -eq 'GRUGRUG') 'bounded anonymous change-only history'
     Assert-SafetyState ($ui.chatOnly -is [bool] -and $ui.chatOnly) 'saved chat-only preference reloaded'
+    Assert-SafetyState (Add-ClaudeLampHistory $ui 'UGRU' ($now+50)) 'four chat lights'
+    Assert-SafetyState (-not (Add-ClaudeLampHistory $ui 'UGRU' ($now+51))) 'deduplicate four lights'
+    foreach($broken in 'GRU','GRUGU','GRUUGR','GGGX','grug','GGGGGGGG'){
+        $rejected=$false
+        try{$null=Add-ClaudeLampHistory $ui $broken ($now+52)}catch{$rejected=$true}
+        Assert-SafetyState $rejected "reject malformed signature $broken"
+    }
+    Write-ClaudePrivateState $uiPath $ui
+    $ui=Read-ClaudeLightPreferences $uiPath
+    Assert-SafetyState ($ui.history.Count -eq 30 -and $ui.history[0].lamps -ceq 'UGRU' -and
+        $ui.history[1].lamps -ceq 'GRUGRUG') 'chat and legacy full histories coexist'
     $primary=@{Left=0;Top=0;Right=1920;Bottom=1080}
     $second=@{Left=-1500;Top=0;Right=0;Bottom=680}
     $pos=Get-ClaudeLightBounds @($primary,$second) $ui 445 100
