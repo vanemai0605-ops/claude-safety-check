@@ -13,6 +13,8 @@ $ui=$null
 $monitor=$null
 $guardLock=$null
 $held=$false
+$watchLock=$null
+$exclusive=$false
 
 function Get-DisconnectContext {
     $entry=Get-ClaudeFirefoxShortcutStatus
@@ -80,6 +82,12 @@ try{
     $before=Get-DisconnectContext
     if($Preview){
         return [pscustomobject]@{Ready=$true;Port=$before.Port;ProfileTemplate='match';Firewall='pass';LiveTest='not-run'}
+    }
+    $watchLock=[Threading.Mutex]::new($false,'Local\ClaudeSafeSessionWatch')
+    try{$exclusive=$watchLock.WaitOne(0)}catch [Threading.AbandonedMutexException]{$exclusive=$true}
+    $dedicated=Get-ClaudeFirefoxShortcutStatus
+    if(-not $exclusive -or -not $dedicated.Valid -or (Get-ClaudeFirefoxSession $dedicated.ProfilePath) -notin 'idle','other'){
+        throw '请先保存工作，退出所有 ClaudeSafe 专用窗口，等关窗监控结束后再做断线实测。'
     }
     $guardLock=[Threading.Mutex]::new($false,'Local\ClaudeSafeDisconnectProbe')
     try{$held=$guardLock.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
@@ -152,6 +160,8 @@ try{
     }
     if($held){$guardLock.ReleaseMutex()}
     if($guardLock){$guardLock.Dispose()}
+    if($exclusive){$watchLock.ReleaseMutex()}
+    if($watchLock){$watchLock.Dispose()}
     if($monitor){$monitor.Dispose()}
     if($ui){$ui.Dispose()}
 }

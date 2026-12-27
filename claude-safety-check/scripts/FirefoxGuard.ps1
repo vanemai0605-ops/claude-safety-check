@@ -310,7 +310,9 @@ function Test-ClaudeLauncherPath([string]$Actual,[string]$Expected) {
     $base=if ($env:CODEX_HOME) {$env:CODEX_HOME} else {Join-Path $env:USERPROFILE '.codex'}
     $installed=Join-Path $base 'skills\claude-safety-check\scripts\Open-ClaudeSafe.ps1'
     if ($Actual -ne $installed) {return $false}
-    foreach ($file in 'Open-ClaudeSafe.ps1','FirefoxGuard.ps1','ProxyOnly.Common.ps1') {
+    foreach ($file in 'Open-ClaudeSafe.ps1','FirefoxGuard.ps1','ProxyOnly.Common.ps1',
+        'ClaudeSafeWatch.ps1','ClaudeSafeListener.ps1','ClaudeSafeTarget.ps1','ClaudeSafeHeartbeat.ps1',
+        'PublicEgress.ps1','EnvironmentAudit.ps1','LinkAudit.ps1','ClaudeSafetyState.ps1') {
         $first=Join-Path ([IO.Path]::GetDirectoryName($Actual)) $file
         $second=Join-Path ([IO.Path]::GetDirectoryName($Expected)) $file
         if ((Get-FileHash -LiteralPath $first -ErrorAction Stop).Hash -ne (Get-FileHash -LiteralPath $second -ErrorAction Stop).Hash) {return $false}

@@ -6,10 +6,15 @@ param(
     [switch]$RequireFirewall,
     [switch]$LocalCheck,
     [switch]$CheckOnly,
+    [switch]$WatchExisting,
     [switch]$DesktopEntry
 )
 
 $ErrorActionPreference='Stop'
+$worker=$null
+$lock=$null
+$held=$false
+$opened=$false
 try {
     . (Join-Path $PSScriptRoot 'FirefoxGuard.ps1')
     . (Join-Path $PSScriptRoot 'ProxyOnly.Common.ps1')
@@ -29,7 +34,10 @@ try {
     $report=Get-ClaudeLaunchCheck -FirefoxPath $FirefoxPath -ProfilePath $ProfilePath -DigiLinkPath $DigiLinkPath -RequireFirewall:$RequireFirewall -LocalCheck:$LocalCheck
     if ($CheckOnly) {return $report}
     if ($report.Status -ne 'pass' -and -not ($LocalCheck -and $report.Status -eq 'local')) {throw $report.Reason}
-    if ($report.Session -eq 'locked' -or (Get-ClaudeFirefoxSession $ProfilePath) -notin 'idle','other') {
+    if($WatchExisting -and ($LocalCheck -or -not $DesktopEntry -or $report.Session -ne 'locked')){
+        throw '没有可监控的已打开专用窗口。'
+    }
+    if (-not $WatchExisting -and ($report.Session -eq 'locked' -or (Get-ClaudeFirefoxSession $ProfilePath) -notin 'idle','other')) {
         throw 'ClaudeSafe 已在使用中或无法独占该配置。请切换至已打开的专用窗口，先保存工作再重启。'
     }
     $page=$report.StartPage
@@ -40,11 +48,62 @@ try {
         throw '无法确认 IP 检测页地址，启动已取消。'
     }
     $arguments='--no-remote --profile "'+$ProfilePath+'" "'+$page+'"'
-    Start-Process -FilePath $FirefoxPath -ArgumentList $arguments -WorkingDirectory ([IO.Path]::GetDirectoryName($FirefoxPath)) -WindowStyle Normal
+    . (Join-Path $PSScriptRoot 'ClaudeSafeWatch.ps1')
+    $mode=if($LocalCheck){'off'}else{Get-ClaudeWatchMode}
+    if($mode -eq 'invalid'){throw '无法核实自动关窗设置，请在安心灯中重新设置。'}
+    if($WatchExisting -and $mode -ne 'on'){throw '未授权自动关窗。'}
+    if($mode -eq 'on'){
+        if(-not $existing.Valid -or $FirefoxPath -ne $existing.FirefoxPath -or $ProfilePath -ne $existing.ProfilePath -or
+           [string]$DigiLinkPath -ne [string]$existing.DigiLinkPath){throw '自动关窗只支持已核实的专用入口。'}
+        $lock=[Threading.Mutex]::new($false,'Local\ClaudeSafeSessionWatch')
+        try{$held=$lock.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
+        if(-not $held){throw '专用窗口监控或断线测试已在运行。'}
+        . (Join-Path $PSScriptRoot 'ClaudeSafetyState.ps1')
+        . (Join-Path $PSScriptRoot 'EnvironmentAudit.ps1')
+        . (Join-Path $PSScriptRoot 'ClaudeSafeListener.ps1')
+        . (Join-Path $PSScriptRoot 'ClaudeSafeTarget.ps1')
+        Initialize-ClaudeSafeWindows
+        Initialize-ClaudeLinkNative
+        $route=Get-ClaudeWatchRoute $existing $report
+        if($WatchExisting){
+            $target=Get-ClaudeSafeTarget -FirefoxPath $FirefoxPath -ProfilePath $ProfilePath
+            if(-not $target){throw '无法唯一识别当前专用窗口。请保存工作，手动关闭专用 Firefox。'}
+        }
+        $worker=New-ClaudeWatchWorker $route
+        if(-not (Test-ClaudeWatchBaseline $worker) -or (Test-ClaudeSafeListener @route) -ne 'ready' -or
+           (Get-ClaudeWatchMode) -ne 'on'){throw '无法确认 DigiLink 能连接 Cloudflare，或监控设置已变化。请核对网络后重试。'}
+    }
+    if(-not $WatchExisting){
+        if((Get-ClaudeFirefoxSession $ProfilePath) -notin 'idle','other'){throw '专用窗口已变化，请重新检查。'}
+        $before=[datetime]::UtcNow
+        Start-Process -FilePath $FirefoxPath -ArgumentList $arguments -WorkingDirectory ([IO.Path]::GetDirectoryName($FirefoxPath)) -WindowStyle Normal
+        $opened=$true
+        if($mode -ne 'on'){return}
+        # Firefox may hand off to a new browser process. Never guess its PID.
+        $target=$null
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        do{
+            Start-Sleep -Milliseconds 200
+            $target=Get-ClaudeSafeTarget -FirefoxPath $FirefoxPath -ProfilePath $ProfilePath -NotBeforeUtc $before
+        }while(-not $target -and $clock.Elapsed.TotalSeconds -lt 15)
+        if(-not $target){throw '无法唯一核实启动的专用窗口。'}
+    }
+    Start-ClaudeWatchLoop $target $route $worker
 } catch {
     if ($CheckOnly) {return [pscustomobject]@{Status='unknown';Reason=$_.Exception.Message;Session='unknown';Firewall='unknown';Proxy='unknown';Port=0}}
+    if($opened -or $WatchExisting){
+        $warning='未能继续监控专用 Firefox。请先手动关闭专用窗口，并在安心灯中核对网络和关窗设置。'
+        if(-not $DesktopEntry){throw $warning}
+        $popup=New-Object -ComObject WScript.Shell
+        [void]$popup.Popup($warning,20,'ClaudeSafe · 断线自动关窗',(48 -bor 4096 -bor 65536))
+        exit 1
+    }
     if (-not $DesktopEntry) {throw}
     Add-Type -AssemblyName PresentationFramework
     [void][Windows.MessageBox]::Show($_.Exception.Message+[Environment]::NewLine+'未打开新网页。请打开安心灯核对当前检查结果。','ClaudeSafe · 启动检查','OK','Warning')
     exit 1
+} finally {
+    if($worker){try{$worker.Dispose()}catch{}}
+    if($held){$lock.ReleaseMutex()}
+    if($lock){$lock.Dispose()}
 }

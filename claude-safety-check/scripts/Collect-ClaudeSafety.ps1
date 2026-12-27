@@ -22,6 +22,8 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'Recheck.ps1')
 . (Join-Path $PSScriptRoot 'LinkAudit.ps1')
 . (Join-Path $PSScriptRoot 'ProxyAudit.ps1')
+. (Join-Path $PSScriptRoot 'ClaudeSafeWatch.ps1')
+. (Join-Path $PSScriptRoot 'ClaudeSafeTarget.ps1')
 
 function Add-Check {
     param([string]$Id,[string]$Category,[string]$Title,[string]$Status,[string]$Summary,[object[]]$Evidence,[string]$Remediation,[bool]$Automated=$true,[bool]$Blocking=$false)
@@ -193,6 +195,8 @@ if($shortcutValid -and $proxyGuardConfigured -and $tcpRead){
     if($listenerStatus -eq 'pass'){$listenerEvidence+='程序 DigilinkCore.exe'}
 }
 Add-Check 'proxy-listener' '网络链路' 'DigiLink 监听程序' $listenerStatus $listenerSummary $listenerEvidence '启动官方客户端，核对端口和程序来源。进程路径不能证明软件发布者、上游或实际出口。' $true $true
+$watchAudit=Get-ClaudeWatchAudit $entry $links.Running.Status
+Add-Check 'disconnect-close' '网络链路' '断线自动关窗' $watchAudit.Status $watchAudit.Summary @('约每秒检查本机端口和进程。端口消失、进程更换或连续 3 次连接失败时请求关窗。') '关闭时可能丢失未保存的内容。若出现保存提示，请手动处理。网络恢复后手动重开。'
 
 $dnsRows=@(); $dnsEvidence=@()
 try{

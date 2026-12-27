@@ -8,6 +8,7 @@ param(
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'ClaudeSafetyState.ps1')
 . (Join-Path $PSScriptRoot 'DevicePreset.ps1')
+. (Join-Path $PSScriptRoot 'ClaudeSafeWatch.ps1')
 if(-not $SelfTest){
     $createdNew=$false
     $script:singleInstanceMutex=[System.Threading.Mutex]::new($true,'Local\ClaudeSafetyLight',[ref]$createdNew)
@@ -199,7 +200,7 @@ $script:guideSteps=[ordered]@{
     '1   先选范围，再看网络'='「只用网页聊天」只显示设备、浏览器、网络和隐私四盏灯。取消勾选即可恢复七盏灯。连接 DigiLink 后点「重新检查」，核对代理、防火墙与专用配置。'
     '2   按需查出口'='打开「网络链路 → 公网出口」，可单次检测，或勾选「每 5 分钟自动深度检测」。会记住本机选择。主界面取消自动复查可暂停。检测网站会看到测试出口，bash.ws 还可见 DNS 解析器。'
     '3   检查后再进入 Claude'='双击「Claude 安心使用」，先看第三方 IP 检测页。核对出口、DNS、WebRTC 和安心灯，有异常先停下。确认后在同一窗口按 Ctrl+L 输入 claude.ai。外部链接可在「浏览器隔离」中测试，用 about:support 核对专用目录。'
-    '4   断线时先停用'='本机代理端口消失时，安心灯只告警，不会替你退出 Claude。端口仍在也可能发生上游断线。要验证保护效果，先保存工作并关闭 Claude，再按「断线实测」的提示操作。'
+    '4   断线时先停用'='在「网络链路 → 断线自动关窗」单独开启。下次从专用入口启动后，端口消失或连续 3 次连接失败会请求关闭专用窗口。请处理未保存提示。做「断线实测」前先保存工作并退出专用 Firefox。'
     '5   用完再断开'='保存工作，关闭 Claude 网页和专用 Firefox，退出仍在运行的 Claude 客户端与 Claude Code，最后再断开 DigiLink。'
 }
 
@@ -276,6 +277,31 @@ function Get-OnlineNotice {
     if(-not $script:egressAuto){return ''}
     $state=if($script:testProcess -or -not $autoRefresh.IsChecked){'已暂停'}else{'每 60 秒联网'}
     return "Cloudflare $state。"
+}
+
+function Add-WatchControls($body){
+    $box=New-Object Windows.Controls.CheckBox
+    $box.Content='断线时关闭专用 Firefox'
+    $box.Foreground='White';$box.Margin='0,9,0,5'
+    $box.IsChecked=if($SelfTest){$false}else{(Get-ClaudeWatchMode) -eq 'on'}
+    $box.IsEnabled=(-not $script:testProcess -and -not $ConfigPath)
+    $note=New-Object Windows.Controls.TextBlock
+    $note.TextWrapping='Wrap';$note.Foreground=Get-Brush '#BDDAFF';$note.FontSize=12
+    $note.Text='勾选后下次从专用入口启动生效，取消即可停止。运行时约每 5 秒经 DigiLink 连接 Cloudflare，对方可见出口 IP。单站故障也可能误关。独立运行，关闭安心灯或暂停复查不会停止监控。'
+    $box.Tag=$note
+    $box.Add_Click({
+        param($sender,$eventArgs)
+        $enabled=$sender.IsChecked -eq $true
+        try{
+            if(-not $SelfTest){Set-ClaudeWatchMode $enabled}
+            $sender.Tag.Text=if($enabled){'已保存。请先保存工作，退出专用窗口，再从「Claude 安心使用」打开。当前窗口不会自动加入。'}else{'已取消。监控将在下一次轮询时停止。防火墙规则和安心灯复查保持不变。'}
+        }catch{
+            $sender.IsChecked=((Get-ClaudeWatchMode) -eq 'on')
+            $sender.Tag.Text='无法保存。请核对本机文件权限并重新检查。'
+        }
+    })
+    $null=$body.Children.Add($box);$null=$body.Children.Add($note)
+    if($SelfTest){$script:testWatchBox=$box}
 }
 
 function Add-EgressControls($body){
@@ -517,6 +543,7 @@ $script:nextSteps=@{
 
 function Get-ActionHint($check){
     if($check.id -eq 'windows-location' -and -not $check.automated){return '核对「定位服务」总开关，已关闭可在详情勾选。'}
+    if($check.id -eq 'disconnect-close'){return '打开「断线自动关窗」，核对当前专用窗口的监控状态。'}
     if($check.id -in $script:onlineRows){
         if($check.status -in 'risk','review'){
             if($check.id -eq 'dns-egress'){return '核对 DNS 解析器及其地区，差异本身不能证明泄漏。'}
@@ -615,6 +642,7 @@ function Add-DetailCard($panel,$check){
         $tip.Text=if($check.status -eq 'pass'){'如果重新开启了定位服务，请取消勾选。'}else{$check.remediation}
     }
     if($check.id -eq 'public-egress'){Add-EgressControls $body}
+    if($check.id -eq 'disconnect-close'){Add-WatchControls $body}
     if($check.id -eq 'timezone'){Add-DevicePresetControls $body}
     if($script:latestReport.chatOnly -and $check.status -eq 'na'){
         $heading.Foreground=Get-Brush $script:skipColor
@@ -675,7 +703,7 @@ function Update-DetailPanel {
     }
     if(-not $script:latestReport){return}
     $items=@($script:latestReport.checks | Where-Object category -eq $script:detailCategory)
-    foreach($item in @($items | Sort-Object @{Expression={if($_.id -in 'public-egress','timezone'){-1}elseif($_.id -eq 'windows-location' -and -not $_.automated){1.5}else{switch($_.status){'risk'{0};'review'{1};'unknown'{2};'pass'{3};'info'{4};default{5}}}}})){Add-DetailCard $script:detailPanel $item}
+    foreach($item in @($items | Sort-Object @{Expression={if($_.id -in 'public-egress','timezone'){-1}elseif($_.id -eq 'disconnect-close'){-0.5}elseif($_.id -eq 'windows-location' -and -not $_.automated){1.5}else{switch($_.status){'risk'{0};'review'{1};'unknown'{2};'pass'{3};'info'{4};default{5}}}}})){Add-DetailCard $script:detailPanel $item}
 }
 
 function Show-CategoryDetails([string]$category){
@@ -1196,6 +1224,10 @@ function Set-ListenerPresence([bool]$present){
 
 function Start-DisconnectGuide {
     if($SelfTest -or -not $testButton.IsEnabled -or $script:testProcess){return}
+    if(@($script:latestReport.checks | Where-Object {$_.id -eq 'firefox-session' -and $_.status -eq 'pass'}).Count){
+        [void][Windows.MessageBox]::Show('先保存工作并退出所有 ClaudeSafe 专用窗口，再点「重新检查」。断线实测会用临时 Firefox，不需要关闭其他浏览器。','ClaudeSafe · 断线实测','OK','Information')
+        return
+    }
     try{
         $start=New-ClaudeWorkerStartInfo
         $arguments="-NoLogo -NoProfile -STA -ExecutionPolicy RemoteSigned -File `"$script:probePath`" -FromDashboard"
@@ -1292,6 +1324,14 @@ if($SelfTest){
             throw 'Unexpected network defaults or missing controls'
         }
         if($script:detailPanel.Children[0].Tag -ne 'public-egress'){throw 'Network controls not first'}
+        if($script:detailPanel.Children[1].Tag -ne 'disconnect-close' -or -not $script:testWatchBox.IsEnabled -or
+           $script:testWatchBox.IsChecked -or $script:testWatchBox.Tag.Text -notmatch 'Cloudflare'){throw 'Missing watch consent'}
+        foreach($setting in $true,$false){
+            $script:testWatchBox.IsChecked=$setting
+            $script:testWatchBox.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+            if(($script:testWatchBox.Tag.Text -match '已保存') -ne $setting){throw 'Watch control failed'}
+        }
+        'PASS dedicated window watch controls, isolated from scheduled checks'
         $help=New-UsageGuide
         $toolbar.Measure([Windows.Size]::new([double]::PositiveInfinity,[double]::PositiveInfinity))
         if($help.Children.Count -ne 10 -or ($script:guideSteps.Values -join '') -notmatch 'about:support' -or

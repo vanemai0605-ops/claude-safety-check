@@ -1,6 +1,6 @@
 # Claude 安心检查
 
-Windows 版 · v1.6.3 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
+Windows 版 · v1.7.0 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
 
 把 Claude 网页版的 **专用 Firefox 入口** 与 **安心灯悬浮窗** 装在同一台电脑上。安心灯首次安装默认只自动检查本机。可开启每 5 分钟联网检测，安心灯会记住选择。断线实测和防火墙变更需单独操作。项目由社区维护，无法预测账号处理结果。
 
@@ -88,7 +88,20 @@ Set-Location -LiteralPath (Join-Path $root 'skills\claude-safety-check')
 | Cloudflare 检查一次 | 经 DigiLink 查询代理上游和出口地区，比较地址变化 |
 | Firefox 深度检测 | 包含 Cloudflare 查询，另用临时 Firefox 访问 IP.SB 和 bash.ws，比较多站点、IPv4、IPv6 出口并观察 DNS 解析器 |
 
-两个按钮都只查一次。单独勾选「本次运行自动检查 Cloudflare」时每分钟查询一次，重开安心灯后关闭。开启自动深度检测后，Cloudflare 已包含在内，每分钟的单独查询会关闭。取消正在使用的联网选项即可只保留本机复查。暂停顶部自动复查后，定时联网也会暂停，已开始的检查会完成。详见[检测时间与结果有效期](claude-safety-check/references/check-model.md#检测时间与结果有效期)。
+两个按钮都只查一次。单独勾选「本次运行自动检查 Cloudflare」时每分钟查询一次，重开安心灯后关闭。开启自动深度检测后，Cloudflare 已包含在内，每分钟的单独查询会关闭。暂停顶部自动复查会暂停新的出口查询，已开始的检查会完成。断线自动关窗有独立的联网开关。详见[检测时间与结果有效期](claude-safety-check/references/check-model.md#检测时间与结果有效期)。
+
+## 断线时自动关闭专用 Firefox
+
+在安心灯打开 **网络链路 → 断线自动关窗**，勾选 **断线时关闭专用 Firefox**。默认关闭，本机会记住选择。先保存工作并退出已有的专用窗口，下次从桌面「Claude 安心使用」启动时生效。取消勾选会停止当前监控。暂停安心灯复查、关闭深度检测或退出安心灯都不会停止这项独立监控。
+
+开启后，启动器会先核对 Firefox 防火墙规则、DigiLink 本机端口和一次 Cloudflare 连接。通过后，专用 Firefox 仍只打开 IP 检测页。使用期间，启动器在后台做两件事。
+
+| 检查 | 何时请求关窗 |
+| --- | --- |
+| 约每秒核对本机端口和原监听程序 | 发现监听消失或程序更换时 |
+| 约每 5 秒经 DigiLink 向 Cloudflare 发一次 HTTPS HEAD 请求，Cloudflare 可见出口 IP | 连续 3 次连接失败或超时时。Cloudflare 单独故障也可能误关 |
+
+**请及时保存草稿。** 程序只向核实过的专用 Firefox 窗口发送正常关闭请求，可能出现确认提示或丢失未保存的内容。若监控异常、窗口身份无法核实或窗口仍在，请手动关闭。程序不会强制结束进程、关闭普通浏览器、修改防火墙、注销账号或在重连后自动重开。此功能无法保证瞬间关窗，也不会让未验证的网络项目变绿。
 
 ## 日常复查与断线测试
 
@@ -96,7 +109,7 @@ Set-Location -LiteralPath (Join-Path $root 'skills\claude-safety-check')
 - 安心灯约每 2 秒核对一次本机代理端口和进程。发现监听消失会亮红灯，恢复后重新采集。端口正常也可能遇到上游故障。检测结果不足时保留灰色。
 - 需要程序级限制时先读[防火墙预演、验收和回退](claude-safety-check/references/AUDIT-GUIDE.md)。同一 Firefox 程序路径的所有窗口都会受影响。桌面版和命令行需单独评估。
 - **断线实测**由你手动断开并重连 DigiLink，分别核对本机代理端口关闭时的网页和 DNS 行为。首次实测后，环境一致就保留上次记录，无需每天断网。网络、程序、代理进程或保护设置变化后请重测。若端口仍开着、只有上游线路中断，请单独核对，无法重现就留灰。
-- 运行断线实测需已通过的 Firefox 防火墙检查、普通用户会话、带 tkinter 的 Python 3.10 或以上版本。优先使用本机 Codex 配套 Python。无配套运行时可在命令行用 `-PythonPath` 指定完整路径。`.\scripts\Test-ClaudeSafeDisconnect.ps1 -Preview` 只做预检。实际测试由用户启动，临时管理员采样器会收集系统级 DNS 和网络事件，独立 Firefox 会访问示例域名。请先保存工作并关闭 Claude 页面。
+- 运行断线实测需已通过的 Firefox 防火墙检查、普通用户会话、带 tkinter 的 Python 3.10 或以上版本。优先使用本机 Codex 配套 Python。无配套运行时可在命令行用 `-PythonPath` 指定完整路径。`.\scripts\Test-ClaudeSafeDisconnect.ps1 -Preview` 只做预检。实际测试由用户启动，临时管理员采样器会收集系统级 DNS 和网络事件，独立 Firefox 会访问示例域名。请先保存工作并关闭所有专用 Firefox 窗口。
 - [适用边界](claude-safety-check/references/THREAT-MODEL.md)介绍了回环代理、上游解析、手动确认和真实流量的区别。
 
 ## 回退一个版本
