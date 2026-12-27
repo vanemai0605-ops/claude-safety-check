@@ -1024,6 +1024,15 @@ function Invoke-ScheduledAudit {
     }
 }
 
+function New-ClaudeWorkerStartInfo {
+    $start=[Diagnostics.ProcessStartInfo]::new()
+    $start.FileName=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $start.WindowStyle='Hidden'; $start.CreateNoWindow=$true; $start.UseShellExecute=$false
+    # Let both collector and disconnect guide load their own Windows modules.
+    $start.EnvironmentVariables.Remove('PSModulePath')
+    return $start
+}
+
 function Run-Audit {
     param([switch]$WithEgress,[switch]$WithBrowserNetwork,[switch]$Scheduled)
     if($script:auditRunning -or $script:shuttingDown -or $script:presetPrompt){return}
@@ -1040,8 +1049,7 @@ function Run-Audit {
     try{
         $script:auditMessage='正在重新核对配置…'
         Update-AllViews
-        $start=[Diagnostics.ProcessStartInfo]::new()
-        $start.FileName=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+        $start=New-ClaudeWorkerStartInfo
         $start.Arguments="-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$collector`" -Json"
         $start.Arguments+=Get-ChatArgument
         $start.Arguments+=Get-OnlineArguments $script:egressRequested $script:browserRequested $script:egressCountry
@@ -1050,10 +1058,6 @@ function Run-Audit {
             if($file -isnot [IO.FileInfo] -or $file.FullName -match '["\x00-\x1f]'){throw 'Invalid config path.'}
             $start.Arguments+=" -ConfigPath `"$($file.FullName)`""
         }
-        $start.WindowStyle='Hidden'; $start.CreateNoWindow=$true; $start.UseShellExecute=$false
-        # Let Windows PowerShell locate its own modules. An inherited PowerShell 7
-        # search path can hide 5.1's Get-FileHash and invalidate the WebRTC check.
-        $start.EnvironmentVariables.Remove('PSModulePath')
         $start.RedirectStandardOutput=$true; $start.RedirectStandardError=$true
         $start.StandardOutputEncoding=[Text.UTF8Encoding]::new($false,$true)
         $script:auditClock=[Diagnostics.Stopwatch]::StartNew()
@@ -1185,7 +1189,7 @@ function Set-ListenerPresence([bool]$present){
 function Start-DisconnectGuide {
     if($SelfTest -or -not $testButton.IsEnabled -or $script:testProcess){return}
     try{
-        $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+        $start=New-ClaudeWorkerStartInfo
         $arguments="-NoLogo -NoProfile -STA -ExecutionPolicy RemoteSigned -File `"$script:probePath`" -FromDashboard"
         $arguments+=Get-ChatArgument
         if($ConfigPath){
@@ -1193,7 +1197,8 @@ function Start-DisconnectGuide {
             if($cfg -isnot [IO.FileInfo] -or $cfg.FullName -match '["\x00-\x1f]'){throw 'Invalid configuration path.'}
             $arguments+=" -ConfigPath `"$($cfg.FullName)`""
         }
-        $script:testProcess=Start-Process -FilePath $ps -ArgumentList $arguments -WindowStyle Hidden -PassThru
+        $start.Arguments=$arguments
+        $script:testProcess=[Diagnostics.Process]::Start($start)
         $testButton.IsEnabled=$false
         Update-AllViews
     }catch{[Windows.MessageBox]::Show('无法打开断线测试。请检查脚本和配置文件。','Claude 安心检查','OK','Error')|Out-Null}
@@ -1260,6 +1265,12 @@ if($SelfTest){
     $script:detailPanel=New-Object Windows.Controls.StackPanel
     $script:detailCategory='网络链路'
     try{
+        $workerCheck=New-ClaudeWorkerStartInfo
+        if($workerCheck.UseShellExecute -or -not $workerCheck.CreateNoWindow -or
+           $workerCheck.EnvironmentVariables.ContainsKey('PSModulePath') -or
+           $workerCheck.FileName -ne (Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe')){
+            throw 'Worker module environment not isolated'
+        }
         Run-Audit
         while($script:auditRunning){Start-Sleep -Milliseconds 125; Receive-Audit}
         if(-not $script:latestReport){throw "$($script:auditMessage) $($script:testFailure)"}

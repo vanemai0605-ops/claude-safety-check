@@ -8,6 +8,17 @@ function Get-ClaudeContextHash([object[]]$Parts) {
     } finally { $sha.Dispose() }
 }
 
+# Same uppercase SHA-256 as Get-FileHash. Windows PowerShell may inherit a
+# module search path from PowerShell 7 without the 5.1 Utility module.
+function Get-ClaudeFileDigest([string]$Path) {
+    $stream=[IO.File]::Open($Path,'Open','Read','Read')
+    try {
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try {return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')}
+        finally {$sha.Dispose()}
+    } finally {$stream.Dispose()}
+}
+
 function Get-ClaudeFileStamp([string]$Path) {
     if(-not $Path){return ''}
     try{

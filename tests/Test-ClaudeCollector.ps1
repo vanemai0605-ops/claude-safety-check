@@ -17,6 +17,15 @@ try{
     $html=[IO.File]::ReadAllText((Join-Path $skill 'assets\firefox\check.html'))
     Assert-Collector ($html -notmatch '(?i)\bhref\s*=|https?://|window\.open' -and $html.Contains('Claude 安心使用')) 'local check page directs users to guarded shortcut'
     Assert-Collector (@(Get-ClaudeProfileInventory $ini).Count -eq 0) 'missing profile inventory'
+    $noDigest=$false
+    try{$null=Get-ClaudeFileDigest $ini}catch{$noDigest=$true}
+    Assert-Collector $noDigest 'missing input cannot be approved as a digest'
+    [IO.File]::WriteAllBytes($ini,[byte[]](97,98,99))
+    $digest=& {
+        function Get-FileHash {throw 'PowerShell 5.1 module unavailable'}
+        Get-ClaudeFileDigest $ini
+    }
+    Assert-Collector ($digest -ceq 'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD') 'same SHA-256 with no PowerShell hash module'
     $single=@('[General]','Version=2','[Profile0]','Name=ClaudeSafe','Path=Profiles/test','IsRelative=1','[InstallABCD]','Default=Profiles/test')
     [IO.File]::WriteAllLines($ini,[string[]]$single)
     $profiles=@(Get-ClaudeProfileInventory $ini)

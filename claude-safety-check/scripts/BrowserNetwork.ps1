@@ -213,7 +213,7 @@ function Invoke-ClaudeNetworkAudit {
         if(($a -join "|") -cne ($b -join "|")){
             $rtc.summary='专用偏好与模板不符，无法使用临时 Firefox 代表该配置。';return
         }
-        $binding=Get-ClaudeContextHash @($Report.profileId,$BrowserStamp,$UserStamp,(Get-FileHash -LiteralPath $worker).Hash,(Get-FileHash -LiteralPath $source).Hash)
+        $binding=Get-ClaudeContextHash @($Report.profileId,$BrowserStamp,$UserStamp,(Get-ClaudeFileDigest $worker),(Get-ClaudeFileDigest $source))
         $cachePath=Get-ClaudeAuditPath 'webrtc-runtime.json'
         $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         if(-not $Deep){
@@ -235,7 +235,7 @@ function Invoke-ClaudeNetworkAudit {
         try{Write-ClaudePrivateState $cachePath @{binding=$binding;utc=$now;pending=$true}}catch{}
         $sample=Start-ClaudeBrowserSample $Entry $Report.proxyPort $live
         if($sample.rtc -isnot [bool] -or (Get-ClaudeFileStamp $Entry.FirefoxPath) -ne $BrowserStamp -or
-           (Get-FileHash -LiteralPath (Join-Path $Entry.ProfilePath 'user.js')).Hash -ne $UserStamp){return}
+           (Get-ClaudeFileDigest (Join-Path $Entry.ProfilePath 'user.js')) -ne $UserStamp){return}
         Set-ClaudeRuntimeResult $rtc $sample.rtc $now
         try{Write-ClaudePrivateState $cachePath @{binding=$binding;utc=$now;available=$sample.rtc}}catch{}
         if($live -and -not $sample.rtc){

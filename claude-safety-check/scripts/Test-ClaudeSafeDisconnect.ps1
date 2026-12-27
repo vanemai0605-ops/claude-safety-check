@@ -20,10 +20,22 @@ function Get-DisconnectContext {
     $report=& $collector -ConfigPath $ConfigPath -ChatOnly:$ChatOnly
     $check=& (Join-Path $PSScriptRoot 'Open-ClaudeSafe.ps1') -CheckOnly -DesktopEntry -RequireFirewall
     if($check.Status -ne 'pass'){throw "启动前检查未通过。$($check.Reason)"}
-    if($report.proxyPort -ne $check.Port -or $report.listenerPid -le 0 -or
-       @($report.checks|Where-Object {$_.id -eq 'firewall-coverage' -and $_.status -eq 'pass'}).Count -ne 1 -or
-       @($report.checks|Where-Object {$_.id -in 'kill-switch','dns-disconnect-test' -and $_.confirmationKey -match '^[a-f0-9]{64}$'}).Count -ne 2){
-        throw '无法确认当前网络、专用浏览器和防火墙的对应关系。请先在安心灯查看网络详情。'
+    if($report.proxyPort -ne $check.Port){throw '专用 Firefox 和检测程序读到的代理端口不同。请核对专用配置。'}
+    if($report.listenerPid -le 0){throw '没有核实 DigiLink 本机端口的监听程序。请查看「网络链路 → DigiLink 监听程序」。'}
+    foreach($id in 'firewall-coverage','windows-firewall'){
+        $item=@($report.checks|Where-Object id -eq $id)
+        if($item.Count -ne 1 -or $item[0].status -ne 'pass'){throw '尚未核实 Windows 防火墙或 Firefox 保护规则。请查看「网络链路」中的两项防火墙检查。'}
+    }
+    foreach($id in 'kill-switch','dns-disconnect-test'){
+        $item=@($report.checks|Where-Object id -eq $id)
+        if($item.Count -ne 1 -or $item[0].confirmationKey -isnot [string] -or $item[0].confirmationKey -cnotmatch '\A[a-f0-9]{64}\z'){
+            $failed=@($report.checks | Where-Object {
+                $_.id -in 'firefox-connections','firefox-dns-guard','webrtc','dns','ip-stack','default-routes','proxy-listener','webrtc-runtime' -and
+                $_.status -in 'unknown','risk','review'
+            } | ForEach-Object {$_.title})
+            if($failed.Count){throw ('请先核对安心灯中的「'+($failed -join '」「')+'」。')}
+            throw '未读全专用配置、网络或程序版本信息。请保持当前连接，点击「重新检查」后再试。'
+        }
     }
     # Run only reviewed settings, never copy saved passwords, cookies or the user's profile.
     $template=[IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'assets\firefox\user.js')).Replace('__PROXY_PORT__',"$($check.Port)")
@@ -64,6 +76,7 @@ try{
     foreach($file in $guide,$trace,(Join-Path $PSScriptRoot 'probe\verify_firefox_disconnect.py'),(Join-Path $PSScriptRoot 'probe\browser_network.py')){
         if(-not [IO.File]::Exists($file) -or [IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint){throw '缺少可信的测试组件。'}
     }
+    $phase='预检未通过，尚未断网。'
     $before=Get-DisconnectContext
     if($Preview){
         return [pscustomobject]@{Ready=$true;Port=$before.Port;ProfileTemplate='match';Firewall='pass';LiveTest='not-run'}
@@ -86,6 +99,7 @@ try{
         return
     }
     # A failed retry must not leave an older successful result active.
+    $phase='本次实测未完成，请确认 DigiLink 已恢复。'
     $pending=[pscustomobject]@{web='unknown';dns='unknown';traceOk=$false}
     Save-ClaudeProbeFindings $before.Report $pending
     $recheck=& (Join-Path $PSScriptRoot 'Open-ClaudeSafe.ps1') -CheckOnly -DesktopEntry -RequireFirewall
@@ -105,6 +119,7 @@ try{
     }
     $sample=Read-RunResult 'probe.json'
     $assessment=Get-ClaudeProbeAssessment $sample $audit
+    $phase='重连后的复核未通过。'
     $after=Get-DisconnectContext
     if($after.Report.probeBinding -ne $before.Report.probeBinding -or $after.Firefox -ne $before.Firefox){
         throw '实测前后网络、代理设置、程序或保护规则有变化。请等原线路恢复稳定后重试，本次未记为通过。'
@@ -119,7 +134,8 @@ try{
     if(-not $FromDashboard){$assessment}
 }catch{
     if(-not $FromDashboard){throw}
-    Write-GuideNotice ("本轮未通过完整验收。请确认 DigiLink 已连接。"+$_.Exception.Message) -Problem
+    if(-not $phase){$phase='实测准备未完成。'}
+    Write-GuideNotice ($phase+$_.Exception.Message) -Problem
 }finally{
     if($work -and [IO.Directory]::Exists($work) -and [IO.Path]::GetDirectoryName($work) -eq $parent -and
        [IO.Path]::GetFileName($work) -cmatch '^ClaudeSafeProbe-[a-f0-9]{32}$' -and

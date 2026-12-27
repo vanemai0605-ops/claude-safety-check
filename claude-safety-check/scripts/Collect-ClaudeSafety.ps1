@@ -334,7 +334,7 @@ Add-Check 'external-content' '第三方内容' '分享给第三方的内容' 'un
 $profileId=Get-ClaudeContextHash @('profile-v3',$env:USERPROFILE,$claudeSafePath,$shortcutExe)
 $listenerPid=0; $listenerTime=''; $userStamp='';$firefoxStamp='';$proxyStamp=''
 if($profileValid -and $shortcutValid){
-    try{$userStamp=(Get-FileHash -LiteralPath (Join-Path $claudeSafePath 'user.js') -Algorithm SHA256 -ErrorAction Stop).Hash}catch{}
+    try{$userStamp=Get-ClaudeFileDigest (Join-Path $claudeSafePath 'user.js')}catch{}
     $firefoxStamp=Get-ClaudeFileStamp $shortcutExe
 }
 if($listenerStatus -eq 'pass'){
