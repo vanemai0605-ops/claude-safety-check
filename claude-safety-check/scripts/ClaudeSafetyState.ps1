@@ -93,8 +93,16 @@ function Write-ClaudePrivateState([string]$Path,$Data){
             $stream.Write($bytes,0,$bytes.Length)
         }finally{$stream.Dispose()}
         if([IO.File]::Exists($Path)){
-            if([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint){throw 'Invalid state file.'}
-            [IO.File]::Replace($temp,$Path,[NullString]::Value)
+            # A reader can briefly block replacement. Never delete the user's
+            # original preferences or fall back to writing the target in place.
+            for($attempt=1;$attempt -le 4;$attempt++){
+                if([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint){throw 'Invalid state file.'}
+                try{[IO.File]::Replace($temp,$Path,[NullString]::Value);break}
+                catch [IO.IOException]{
+                    if($attempt -eq 4 -or -not [IO.File]::Exists($temp) -or -not [IO.File]::Exists($Path)){throw}
+                    Start-Sleep -Milliseconds (100*$attempt)
+                }
+            }
         }else{[IO.File]::Move($temp,$Path)}
     }finally{if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}}
 }
@@ -115,12 +123,13 @@ function Add-ClaudeLampHistory {
 }
 
 function Read-ClaudeLightPreferences([string]$Path){
-    $ui=@{compact=$false;history=@();left=$null;top=$null}
+    $ui=@{compact=$false;chatOnly=$false;history=@();left=$null;top=$null}
     if(-not [IO.File]::Exists($Path)){return $ui}
     try{
         $file=Get-Item -LiteralPath $Path -Force -ErrorAction Stop
         if($file.Length -gt 16384 -or $file.Attributes -band [IO.FileAttributes]::ReparsePoint){return $ui}
         $data=[IO.File]::ReadAllText($Path) | ConvertFrom-Json -ErrorAction Stop
+        if($data.chatOnly -is [bool]){$ui.chatOnly=$data.chatOnly}
         if($data.compact -is [bool]){$ui.compact=$data.compact}
         foreach($coord in 'left','top'){
             if($null -ne $data.$coord -and [Math]::Abs([double]$data.$coord) -lt 100000){$ui[$coord]=[int]$data.$coord}
@@ -161,6 +170,16 @@ function Sync-ClaudeSafetyConfirmations {
     }
     $accepted=@{}
     foreach($check in $Report.checks){
+        # Keep unexpired out-of-scope confirmations dormant, without counting
+        # them or renewing their lifetime. Full mode revalidates their keys.
+        if($Report.chatOnly -is [bool] -and $Report.chatOnly -and $check.status -eq 'na' -and
+            $check.id -in 'account-review','external-link-test','connectors','plugin-access','external-content'){
+            $old=$State.entries[$check.id]
+            if($old -and $old.utc -le $Now -and ($Now-$old.utc) -lt (Get-ClaudeConfirmationLifetime $check)){
+                $accepted[$check.id]=$true
+            }
+            continue
+        }
         # A manual check must never turn a machine finding into a pass.
         if($check.automated -or $check.status -notin 'pass','unknown'){continue}
         $check.status='unknown'

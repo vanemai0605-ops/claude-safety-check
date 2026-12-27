@@ -184,8 +184,8 @@ function Get-ClaudeLinkLanguages([string]$Directory) {
 }
 
 function Get-ClaudeLinkAudit {
-    param($Entry)
-    if (-not (Test-Path Function:\Get-ClaudeContextHash)) {. (Join-Path $PSScriptRoot 'Collector.Common.ps1')}
+    param($Entry,[switch]$ChatOnly)
+    if (-not $ChatOnly -and -not (Test-Path Function:\Get-ClaudeContextHash)) {. (Join-Path $PSScriptRoot 'Collector.Common.ps1')}
     if (-not (Test-Path Function:\Get-ClaudeFirefoxSession)) {. (Join-Path $PSScriptRoot 'FirefoxGuard.ps1')}
     $result=[pscustomobject]@{
         Handler=New-ClaudeLinkItem 'unknown' '未能核实 Windows 打开网页链接时使用的程序。'
@@ -195,6 +195,15 @@ function Get-ClaudeLinkAudit {
         Binding=''
     }
     $valid=$Entry.Valid -is [bool] -and $Entry.Valid -and $Entry.FirefoxPath -match '^[a-z]:\\' -and $Entry.ProfilePath -match '^[a-z]:\\'
+    if ($valid) {
+        try {$result.Running=Get-ClaudeRunningLinkStatus $Entry} catch {}
+        try {$result.Languages=Get-ClaudeLinkLanguages $Entry.ProfilePath} catch {}
+    }
+    if ($ChatOnly) {
+        $result.Handler=New-ClaudeLinkItem 'na' '仅聊天模式已跳过默认浏览器检查。'
+        $result.DefaultProfile=New-ClaudeLinkItem 'na' '仅聊天模式已跳过 Firefox 默认配置检查。'
+        return $result
+    }
     $parts=@('external-link-v1',$Entry.FirefoxPath,$Entry.ProfilePath)
     $complete=$valid
     $evidence=@();$different=$false;$installIds=@()
@@ -251,8 +260,6 @@ function Get-ClaudeLinkAudit {
         }
         $parts+=$defaults.Ask
     } catch {$complete=$false}
-    try {$result.Running=Get-ClaudeRunningLinkStatus $Entry} catch {}
-    try {$result.Languages=Get-ClaudeLinkLanguages $Entry.ProfilePath} catch {}
     if ($complete -and $result.Running.Status -ne 'unknown') {
         $parts+=@($result.Running.Status)+$result.Running.Evidence
         $result.Binding=Get-ClaudeContextHash $parts

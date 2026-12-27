@@ -15,20 +15,38 @@ function Get-ItemProperty {
     if ($script:location[$level] -eq 'throw') {throw 'fixtureSecret'}
     [pscustomobject]@{Value=$script:location[$level]}
 }
+function Read-ClaudeLocationAccess {
+    if($script:access -eq 'throw'){throw 'fixtureSecret'}
+    return $script:access
+}
 $script:location=@{device='Deny';user='Allow';desktop='Allow'}
+$script:access='DeniedBySystem'
 $l=Get-ClaudeLocationAudit
-Assert-ProxyAudit ($l.Status -eq 'pass' -and $l.Summary -match '保留允许' -and $l.Evidence.Count -eq 4) 'device override explains lower grants'
+Assert-ProxyAudit ($l.Status -eq 'pass' -and $l.Summary -match '拒绝' -and $l.Evidence.Count -eq 3) 'device deny corroborated by access check'
 $script:location.user='throw'
-Assert-ProxyAudit ((Get-ClaudeLocationAudit).Status -eq 'pass') 'deny at device overrides an unreadable child'
+Assert-ProxyAudit ((Get-ClaudeLocationAudit).Status -eq 'pass') 'device deny plus system denial, independent of child'
 $script:location.device='Allow'
+$script:access='Allowed'
 Assert-ProxyAudit ((Get-ClaudeLocationAudit).Status -eq 'unknown') 'missing child does not pass when enabled'
 $script:location.user='Allow'
-Assert-ProxyAudit ((Get-ClaudeLocationAudit).Status -eq 'review') 'all permissions enabled'
+Assert-ProxyAudit ((Get-ClaudeLocationAudit).Status -eq 'review') 'all permissions corroborated'
+foreach($item in 'DeniedBySystem','DeniedByUser','Unspecified','Unknown','throw','fixtureSecret',@('Allowed','DeniedByUser')){
+    $script:access=$item
+    $l=Get-ClaudeLocationAudit
+    Assert-ProxyAudit ($l.Status -eq 'unknown' -and $l.Summary -notmatch '已开启' -and ($l|ConvertTo-Json) -notmatch 'fixtureSecret') "saved Allow cannot overrule missing or denied access $item"
+}
+$script:access='Allowed'
 $script:location.desktop='Deny'
-Assert-ProxyAudit ((Get-ClaudeLocationAudit).Status -eq 'review') 'desktop deny cannot hide master enable'
+Assert-ProxyAudit ((Get-ClaudeLocationAudit).Status -eq 'unknown') 'contradictory desktop record'
+$script:location.device='Deny'
+Assert-ProxyAudit ((Get-ClaudeLocationAudit).Status -eq 'unknown') 'allowed process contradicts saved device deny'
+$script:access='Unspecified'
+Assert-ProxyAudit ((Get-ClaudeLocationAudit).Status -eq 'unknown') 'no effective status cannot prove a pass'
 $script:location.device='fixtureSecret'
 $l=Get-ClaudeLocationAudit
 Assert-ProxyAudit ($l.Status -eq 'unknown' -and ($l|ConvertTo-Json) -notmatch 'fixtureSecret') 'unrecognized location values excluded'
+$query=(Get-Content -Raw -LiteralPath (Join-Path $folder 'ProxyAudit.ps1') -Encoding UTF8)
+Assert-ProxyAudit ($query -notmatch 'RequestAccessAsync|GetGeopositionAsync|GetGeolocationAsync|Set-ItemProperty|SetValue\(') 'no location prompt, positioning or registry write'
 
 $script:user=@{}
 $script:machine=@{}

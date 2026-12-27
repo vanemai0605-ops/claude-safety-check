@@ -1,6 +1,6 @@
 # Claude 安心检查
 
-Windows 版 · v1.4.0 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [七类检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
+Windows 版 · v1.5.0 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [七类检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
 
 把 Claude 网页版的 **专用 Firefox 入口** 与 **七灯悬浮窗** 装在同一台电脑上。日常复查默认离线。公网出口查询、真实断线测试和防火墙变更均按需单独开启。项目由社区维护，无法预测账号处理结果。
 
@@ -10,6 +10,12 @@ Windows 版 · v1.4.0 · [首次使用流程图](claude-safety-check/references/
 | Claude 安心使用 | 先核对专用配置与 DigiLink 进程，再打开专用 Firefox。可要求 Firefox 防火墙规则通过 |
 
 **绿灯**有通过依据，详情区分自动检查、独立实测与人工确认。**红灯**需要处理或复核。**灰灯**有未验证项目，或整类仅作说明、不适用。无需追求七灯全绿。
+
+## 只用网页聊天
+
+从「Claude 安心使用」进入、日常只聊天的用户，可在安心灯完整界面右上角勾选「只用网页聊天」。下次打开会记住选择。只检查设备、专用浏览器、网络和隐私。账号与付款、Claude Code、第三方内容显示「按需 · 已跳过」，不计为通过。也会跳过默认浏览器、默认配置和外部链接测试。需要从邮箱打开链接、更换付款方式或连接工具时，取消勾选即可恢复完整检查。
+
+切换后先在本机复查。两种模式都会检查专用代理、防火墙、DNS、WebRTC 和网页授权。命令行使用 `Collect-ClaudeSafety.ps1 -ChatOnly`，省略参数则完整检查。
 
 ## 安装或升级
 
@@ -46,7 +52,7 @@ Set-Location -LiteralPath (Join-Path $root 'skills\claude-safety-check')
 点悬浮窗上的灯查看详情。第一次用，点完整界面上方的「使用前后」。灰灯会说明还缺什么，红灯会提示先看哪一项。
 
 - **外部链接**打开「浏览器隔离 → 实际打开链接的窗口 → 打开本机测试链接」。如果跳到其他浏览器，请关掉测试页，从「Claude 安心使用」进入。普通链接、邮箱和登录窗口可能各有打开方式。
-- **电脑定位**先看设备总开关，再看当前用户和桌面应用。关闭总开关后，仍能看到下面保留的权限。
+- **电脑定位**查看 Windows 当前授予检查程序的权限和保存记录。记录显示允许、实际访问被拒时保留灰色。请看系统「位置」页面第一项，显示「关」就不用再关一次。
 - **代理例外**查看哪些规则的范围可能过宽。发现例外时先核对来源，不能凭例外表认定流量已经外泄。
 - **更新提醒**Windows、Firefox 或 DigiLink 变化后，检查本地保护并按需重做断线实测。
 

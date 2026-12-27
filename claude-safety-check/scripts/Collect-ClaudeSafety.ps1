@@ -3,6 +3,7 @@ param(
     [string]$OutputPath,
     [string]$ConfigPath,
     [switch]$Json,
+    [switch]$ChatOnly,
     [switch]$CheckEgress,
     [switch]$CheckBrowserNetwork,
     [ValidatePattern('^[A-Za-z]{2}$')][string]$ExpectedCountry
@@ -24,6 +25,17 @@ $ErrorActionPreference='Stop'
 
 function Add-Check {
     param([string]$Id,[string]$Category,[string]$Title,[string]$Status,[string]$Summary,[object[]]$Evidence,[string]$Remediation,[bool]$Automated=$true,[bool]$Blocking=$false)
+    if($ChatOnly -and $Id -in 'account-review','external-handler','firefox-default-profile','external-link-test',
+        'claude-permissions','claude-activity','connectors','plugin-access','external-content'){
+        $Status='na';$Evidence=@();$Automated=$true;$Blocking=$false
+        $Summary=switch($Category){
+            '账号与付款' {'仅网页聊天时跳过。首次登录、更换账号或付款方式时再核对。'}
+            '浏览器隔离' {'只从「Claude 安心使用」进入。需要从邮件或其他程序打开链接时再核对。'}
+            'Claude Code' {'本次不检查编程工具，也不读取工具配置和活动记录。'}
+            '第三方内容' {'连接外部服务、使用插件或分享内容前再核对。'}
+        }
+        $Remediation='取消勾选「只用网页聊天」即可恢复完整检查。'
+    }
     $script:Checks.Add([pscustomobject]@{
         id=$Id; category=$Category; title=$Title; status=$Status; summary=$Summary
         evidence=@($Evidence | Where-Object { $null -ne $_ -and "$_" -ne '' })
@@ -121,7 +133,7 @@ Add-Check 'default-browser' '浏览器隔离' 'Claude 专用启动入口' $defau
 
 $guard=[pscustomobject]@{Readable=$false;Port=0;ProxyIssues=@();DnsIssues=@();WebRtcIssues=@();LocationIssues=@();DeviceIssues=@()}
 if($profileValid){$guard=Get-ClaudeFirefoxGuard $claudeSafePath}
-$links=Get-ClaudeLinkAudit -Entry $entry
+$links=Get-ClaudeLinkAudit -Entry $entry -ChatOnly:$ChatOnly
 Add-Check 'firefox-session' '浏览器隔离' '专用窗口' $links.Running.Status $links.Running.Summary $links.Running.Evidence '在正在使用的窗口新开标签，输入 about:support，检查配置文件夹末尾是否为 ClaudeSafe。'
 Add-Check 'external-handler' '浏览器隔离' '点击外部链接会打开谁' $links.Handler.Status $links.Handler.Summary $links.Handler.Evidence '可以保留默认浏览器。登录时先打开「Claude 安心使用」，避免在普通窗口继续。'
 Add-Check 'firefox-default-profile' '浏览器隔离' 'Firefox 默认打开的配置' $links.DefaultProfile.Status $links.DefaultProfile.Summary $links.DefaultProfile.Evidence '默认配置和专用配置可以不同。请从桌面专用入口启动，并确认链接实际打开的位置。'
@@ -213,11 +225,13 @@ Add-Check 'default-routes' '网络链路' '默认路由' $routeStatus '盘点 IP
 $ipv6=Get-ClaudeIpv6State -Addresses $ipRows -Routes $routeRows -AddressRead $ipRead -RouteRead $routeRead
 Add-Check 'ipv6-local' '网络链路' '电脑有没有 IPv6 通路' $ipv6.Status $ipv6.Summary $ipv6.Evidence '这里只看电脑。要核对代理的 IPv6 出口，选择「Firefox 深度检测」。'
 $related=@();$processRead=$false
-try{$related=@(Get-Process -ErrorAction Stop | Where-Object {$_.ProcessName -in 'firefox','claude','claude-code'});$processRead=$true}catch{}
+$processNames=if($ChatOnly){@('firefox')}else{@('firefox','claude','claude-code')}
+try{$related=@(Get-Process -ErrorAction Stop | Where-Object {$_.ProcessName -in $processNames});$processRead=$true}catch{}
 $processEvidence=@($related | Group-Object ProcessName|ForEach-Object {"$($_.Name) · $($_.Count) 个进程"})
 $processStatus=if($processRead){'info'}else{'unknown'}
 $processSummary=if($related.Count){'按程序名盘点。Firefox 规则不覆盖独立桌面程序或命令行。'}elseif($processRead){'暂未检测到相关程序。'}else{'无法读取进程。'}
-Add-Check 'protected-processes' '网络链路' 'Claude / Firefox 相关进程' $processStatus $processSummary $processEvidence '桌面版和助手程序需要另行选择并检查对应的规则组。'
+$processLabel=if($ChatOnly){'Firefox 相关进程'}else{'Claude / Firefox 相关进程'}
+Add-Check 'protected-processes' '网络链路' $processLabel $processStatus $processSummary $processEvidence '桌面版和助手程序需要另行选择并检查对应的规则组。'
 $connection=Get-ClaudeFirefoxConnections $tcp $related $proxyPort ($processRead -and $tcpRead)
 $connectionSummary=if($connection.Status -eq 'review'){'发现 Firefox 已建立非回环 TCP 连接。请核对其他窗口、旧连接及实际程序路径。'}elseif($connection.Status -eq 'unknown'){'未能读取完整连接快照。'}else{'仅显示采样时所有 Firefox 进程的已建立 TCP 连接。'}
 Add-Check 'firefox-connections' '网络链路' 'Firefox 连接快照' $connection.Status $connectionSummary @("到配置端口 $($connection.ToProxy) 条 · 非回环 $($connection.Remote) 条") '快照无法确认 UDP 目的地、其他时刻的流量或代理的上游。'
@@ -266,7 +280,7 @@ Add-Check 'firewall-5157' '网络链路' '拦截事件 5157' $blockStatus $block
 Add-Check 'kill-switch' '网络链路' 'DigiLink 端口关闭实测' 'unknown' '还没有可用的断线记录。自动复查不会替你断网。' @('另有一项专门检查端口仍开着的情况。') '保存工作、关闭 Claude 后点「断线实测」，按提示完成连接、断开和恢复。'
 Add-Check 'upstream-loss-test' '网络链路' 'DigiLink 还开着但线路断了' 'unknown' '客户端还在，线路却断了。这种情况需要另外验证。无法重现就先留灰。' @('请先关闭 Claude。要能独立确认上游中断，电脑仍能联网，且 DigiLink 本机端口一直开着。') '已验证上述情况。专用火狐能打开普通测试页，线路断时打不开新网页，恢复后又能打开。' $false
 $location=Get-ClaudeLocationAudit
-Add-Check 'windows-location' '定位权限' 'Windows 定位权限' $location.Status $location.Summary $location.Evidence '在 Windows 设置 → 隐私和安全性 → 位置中核对。关闭系统定位后，网站仍可按 IP 估算大致地区。'
+Add-Check 'windows-location' '定位权限' 'Windows 定位权限' $location.Status $location.Summary $location.Evidence '看「设置 → 隐私和安全性 → 位置」中第一项「定位服务」。保存的允许记录不能证明总开关已打开。'
 foreach($item in @(
     @{Id='firefox-location';Title='Firefox 网页定位';Issues=$guard.LocationIssues;Details='定位开关与默认拒绝设置'},
     @{Id='firefox-devices';Title='摄像头、麦克风与通知';Issues=$guard.DeviceIssues;Details='默认拒绝请求的设置'}
@@ -276,24 +290,40 @@ foreach($item in @(
     Add-Check $item.Id '定位权限' $item.Title $status $summary $item.Issues '只核对保存的默认设置。已有站点授权及实际使用情况请在专用窗口内核对。' $true $true
 }
 $updated=Get-ClaudeUpdateProtection -FirefoxPath $shortcutExe -Checks $script:Checks
+# Only a verified, independent Firefox proxy may demote a system-list
+# advisory. Keep its evidence, binding and all active Firefox findings.
+if($ChatOnly -and $proxyGuardStatus -eq 'pass' -and $updated.Status -eq 'pass' -and
+    $listenerStatus -eq 'pass' -and $localAudit.Extensions.Status -eq 'pass' -and
+    $proxyAudit.Layers.Status -eq 'pass' -and $connection.Status -eq 'info'){
+    $systemList=$script:Checks | Where-Object id -eq 'proxy-bypass'
+    if($systemList.status -eq 'review'){
+        $systemList.status='info'
+        $systemList.summary='专用火狐使用独立代理。系统例外仅作提醒。'+$systemList.summary
+    }
+}
 Add-Check 'firefox-update' '浏览器隔离' 'Firefox 当前版本的保护' $updated.Status $updated.Summary $updated.Evidence '每次复查都按当前程序重验，更新后请留意路径、签名与规则覆盖。'
-$settingsPaths=@(
-    (Join-Path $env:USERPROFILE '.claude\settings.json'),
-    (Join-Path $env:USERPROFILE '.claude\settings.local.json'),
-    (Join-Path (Get-Location) '.claude\settings.json'),
-    (Join-Path (Get-Location) '.claude\settings.local.json')
-) | Select-Object -Unique
-$perm=Get-ClaudePermissions $settingsPaths
-$lookback=if($Config.claudeCode.activityLookbackDays){[int]$Config.claudeCode.activityLookbackDays}else{7}
-$activity=Get-ClaudeActivity (Join-Path $env:USERPROFILE '.claude\projects') $lookback
-$claudeCommand=Get-Command claude -CommandType Application -ErrorAction SilentlyContinue
-$claudePresent=($claudeCommand -or $perm.present -or $perm.unreadable -or $activity.Present -or $activity.Partial)
-$permStatus=if(-not $claudePresent){'na'}elseif($perm.allow){'review'}elseif($perm.unreadable){'unknown'}elseif($perm.deny+$perm.ask){'info'}else{'unknown'}
-Add-Check 'claude-permissions' 'Claude Code' '配置的工具权限' $permStatus "allow=$($perm.allow), ask=$($perm.ask), deny=$($perm.deny)" @("检查配置 $($perm.present) 份 · 未能完整读取 $($perm.unreadable) 份") '只计用户级和当前工作目录配置中的有效规则。存在授权并不说明工具已经执行。'
-$activityEvidence=@($activity.Counts.GetEnumerator() | Sort-Object Name | ForEach-Object {"$($_.Name)=$($_.Value)"})
-$activityStatus=if(-not $claudePresent){'na'}elseif($activity.Partial){'unknown'}elseif($activityEvidence.Count){'info'}else{'unknown'}
-if($activity.Partial){$activityEvidence+='记录过大、格式异常或超过读取时限，统计不完整。'}
-Add-Check 'claude-activity' 'Claude Code' '近期工具活动摘要' $activityStatus "本机解析最近 $lookback 天的助手工具调用记录，仅显示分类计数。" $activityEvidence '计数不代表具体数据已传输。核对权限和当前任务，不要分享日志原文。'
+if($ChatOnly){
+    Add-Check 'claude-permissions' 'Claude Code' '配置的工具权限' 'na' '' @() ''
+    Add-Check 'claude-activity' 'Claude Code' '近期工具活动摘要' 'na' '' @() ''
+}else{
+    $settingsPaths=@(
+        (Join-Path $env:USERPROFILE '.claude\settings.json'),
+        (Join-Path $env:USERPROFILE '.claude\settings.local.json'),
+        (Join-Path (Get-Location) '.claude\settings.json'),
+        (Join-Path (Get-Location) '.claude\settings.local.json')
+    ) | Select-Object -Unique
+    $perm=Get-ClaudePermissions $settingsPaths
+    $lookback=if($Config.claudeCode.activityLookbackDays){[int]$Config.claudeCode.activityLookbackDays}else{7}
+    $activity=Get-ClaudeActivity (Join-Path $env:USERPROFILE '.claude\projects') $lookback
+    $claudeCommand=Get-Command claude -CommandType Application -ErrorAction SilentlyContinue
+    $claudePresent=($claudeCommand -or $perm.present -or $perm.unreadable -or $activity.Present -or $activity.Partial)
+    $permStatus=if(-not $claudePresent){'na'}elseif($perm.allow){'review'}elseif($perm.unreadable){'unknown'}elseif($perm.deny+$perm.ask){'info'}else{'unknown'}
+    Add-Check 'claude-permissions' 'Claude Code' '配置的工具权限' $permStatus "allow=$($perm.allow), ask=$($perm.ask), deny=$($perm.deny)" @("检查配置 $($perm.present) 份 · 未能完整读取 $($perm.unreadable) 份") '只计用户级和当前工作目录配置中的有效规则。存在授权并不说明工具已经执行。'
+    $activityEvidence=@($activity.Counts.GetEnumerator() | Sort-Object Name | ForEach-Object {"$($_.Name)=$($_.Value)"})
+    $activityStatus=if(-not $claudePresent){'na'}elseif($activity.Partial){'unknown'}elseif($activityEvidence.Count){'info'}else{'unknown'}
+    if($activity.Partial){$activityEvidence+='记录过大、格式异常或超过读取时限，统计不完整。'}
+    Add-Check 'claude-activity' 'Claude Code' '近期工具活动摘要' $activityStatus "本机解析最近 $lookback 天的助手工具调用记录，仅显示分类计数。" $activityEvidence '计数不代表具体数据已传输。核对权限和当前任务，不要分享日志原文。'
+}
 Add-Check 'connectors' '第三方内容' '连接器和云端授权' 'unknown' '安心灯不会登录账号查看授权。' @() '已核对 Claude 中连接的服务和权限范围，只保留需要的授权，或未使用连接器。' $false
 Add-Check 'plugin-access' '第三方内容' '插件和外部工具' 'unknown' '本机无法确认所有外部工具能读取哪些内容。' @() '已核对插件和外部工具的来源、可读文件和执行权限，或未使用这些工具。' $false
 Add-Check 'external-content' '第三方内容' '分享给第三方的内容' 'unknown' '安心灯不会读取对话、附件或密钥。' @() '已确认要分享的资料可以外发，已移除密码、密钥和无关个人信息，或没有对外分享。' $false
@@ -328,6 +358,7 @@ $complete=[bool]($winFirewall.Status -eq 'pass' -and $versions.Binding -and $pro
 $key=Get-ClaudeNetworkKey -ProfileId $profileId -Parts $parts -Complete $complete
 foreach($c in $script:Checks){
     if($c.id -in 'firefox-proxy-guard','webrtc','firefox-dns-guard'){$c.blocking=$true}
+    if($c.status -eq 'na'){continue}
     if($c.id -eq 'external-link-test'){
         if($links.Binding -cmatch '^[a-f0-9]{64}$' -and $userStamp -and $firefoxStamp -and $profileValid){
             $c.confirmationKey=Get-ClaudeContextHash @('link-v1',$profileId,$links.Binding,$userStamp,$firefoxStamp)
@@ -340,7 +371,7 @@ foreach($c in $script:Checks){
     }else{$c.confirmationKey=Get-ClaudeContextHash @($profileId,$c.id)}
 }
 $report=[pscustomobject][ordered]@{
-    schemaVersion=3; generatedAt=(Get-Date).ToString('o');profileId=$profileId
+    schemaVersion=3; chatOnly=[bool]$ChatOnly; generatedAt=(Get-Date).ToString('o');profileId=$profileId
     proxyPort=[int]$proxyPort;listenerPid=$listenerPid
     probeBinding=$stableBinding
     mode='offline-local';overall=$null;readiness=$null;counts=$null;checks=$script:Checks.ToArray()
@@ -360,7 +391,7 @@ if($OutputPath){
     }
     $null=[IO.Directory]::CreateDirectory($parent)
     # Portable export deliberately strips all local identifiers and confirmation bindings.
-    $safe=$report | Select-Object schemaVersion,generatedAt,mode,overall,readiness,counts,disclaimer,@{n='checks';e={@($_.checks|Select-Object * -ExcludeProperty confirmationKey)}}
+    $safe=$report | Select-Object schemaVersion,chatOnly,generatedAt,mode,overall,readiness,counts,disclaimer,@{n='checks';e={@($_.checks|Select-Object * -ExcludeProperty confirmationKey)}}
     $jsonText=$safe|ConvertTo-Json -Depth 8
     $bytes=[Text.UTF8Encoding]::new($false).GetBytes($jsonText)
     $outputStream=[IO.File]::Open($OutputPath,'CreateNew','Write','None')

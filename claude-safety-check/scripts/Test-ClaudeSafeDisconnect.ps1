@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 [CmdletBinding()]
-param([string]$ConfigPath,[string]$PythonPath,[switch]$Preview,[switch]$FromDashboard)
+param([string]$ConfigPath,[string]$PythonPath,[switch]$Preview,[switch]$FromDashboard,[switch]$ChatOnly)
 
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'FirefoxGuard.ps1')
@@ -17,7 +17,7 @@ $held=$false
 function Get-DisconnectContext {
     $entry=Get-ClaudeFirefoxShortcutStatus
     if(-not $entry.Valid){throw '请先修复 ClaudeSafe 桌面入口。'}
-    $report=& $collector -ConfigPath $ConfigPath
+    $report=& $collector -ConfigPath $ConfigPath -ChatOnly:$ChatOnly
     $check=& (Join-Path $PSScriptRoot 'Open-ClaudeSafe.ps1') -CheckOnly -DesktopEntry -RequireFirewall
     if($check.Status -ne 'pass'){throw "启动前检查未通过。$($check.Reason)"}
     if($report.proxyPort -ne $check.Port -or $report.listenerPid -le 0 -or

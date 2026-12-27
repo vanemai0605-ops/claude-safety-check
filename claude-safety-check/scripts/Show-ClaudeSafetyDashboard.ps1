@@ -70,7 +70,9 @@ $script:auditMessage='正在检查，请稍候…'
 $script:manualStatePath=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ClaudeSafety\Confirmations\current.json'
 $script:manualState=New-ClaudeConfirmationState
 $script:lightPath=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ClaudeSafety\Light\preferences.json'
-$script:lightPreferences=@{compact=$false;history=@();left=$null;top=$null}
+$script:lightPreferences=@{compact=$false;chatOnly=$false;history=@();left=$null;top=$null}
+$script:chatSkipped=@('账号与付款','Claude Code','第三方内容')
+$script:skipColor='#B8C3D2'
 $script:stateMessage=''
 if(-not $SelfTest){
     $script:lightPreferences=Read-ClaudeLightPreferences $script:lightPath
@@ -160,9 +162,14 @@ $window.WindowStartupLocation='CenterScreen'
 
 $root=New-Object Windows.Controls.DockPanel; $root.Margin='16,12,8,6'; $window.Content=$root
 $header=New-Object Windows.Controls.StackPanel; [Windows.Controls.DockPanel]::SetDock($header,'Top'); $root.Children.Add($header)|Out-Null
-$titleRow=New-Object Windows.Controls.StackPanel; $titleRow.Orientation='Horizontal'; $titleRow.Margin='0,0,0,8'; $header.Children.Add($titleRow)|Out-Null
+$titleRow=New-Object Windows.Controls.DockPanel; $titleRow.Margin='0,0,8,8'; $header.Children.Add($titleRow)|Out-Null
+$chatOnlyBox=New-Object Windows.Controls.CheckBox; $chatOnlyBox.Content='只用网页聊天'; $chatOnlyBox.IsChecked=[bool]$script:lightPreferences.chatOnly
+$chatOnlyBox.VerticalAlignment='Center'; $chatOnlyBox.Margin='10,0,0,0'; $chatOnlyBox.Foreground=Get-Brush '#D7DCE3'
+$chatOnlyBox.ToolTip='仅看设备、浏览器、网络与隐私。取消勾选可恢复完整检查。切换只触发本机复查。'
+[Windows.Controls.DockPanel]::SetDock($chatOnlyBox,'Right'); $titleRow.Children.Add($chatOnlyBox)|Out-Null
 $title=New-Object Windows.Controls.TextBlock; $title.Text='Claude 安心检查'; $title.FontSize=24; $title.FontWeight='SemiBold'; $title.Foreground='White'; $titleRow.Children.Add($title)|Out-Null
 $subtitle=New-Object Windows.Controls.TextBlock; $subtitle.Text='绿灯有证据，红灯需处理，灰灯未知或不适用'; $subtitle.Margin='16,0,0,0'; $subtitle.VerticalAlignment='Center'; $subtitle.Foreground=Get-Brush '#AEB7C4'; $titleRow.Children.Add($subtitle)|Out-Null
+$subtitle.TextTrimming='CharacterEllipsis'
 $toolbar=New-Object Windows.Controls.StackPanel; $toolbar.Orientation='Horizontal'; $header.Children.Add($toolbar)|Out-Null
 $refresh=New-DashboardButton; $refresh.Content='重新检查'; $refresh.Padding='18,7'; $refresh.Margin='0,0,12,10'; $refresh.Background=Get-Brush '#6256DC'; $refresh.Foreground='White'; $refresh.BorderThickness=0; $toolbar.Children.Add($refresh)|Out-Null
 $autoRefresh=New-Object Windows.Controls.CheckBox; $autoRefresh.Content='每 60 秒自动复查'; $autoRefresh.IsChecked=$true; $autoRefresh.VerticalAlignment='Center'; $autoRefresh.Margin='0,0,18,10'; $autoRefresh.Foreground=Get-Brush '#D7DCE3'; $toolbar.Children.Add($autoRefresh)|Out-Null
@@ -183,9 +190,9 @@ $summary=New-Object Windows.Controls.TextBlock; $summary.FontSize=14; $summary.M
 $cards=New-Object Windows.Controls.Primitives.UniformGrid; $cards.Columns=2; $cards.Rows=4; $root.Children.Add($cards)|Out-Null
 
 $script:guideSteps=[ordered]@{
-    '1   先看网络'='连接 DigiLink，再点「重新检查」。查看「网络链路」与「浏览器隔离」详情，核对代理、防火墙和专用配置。先处理红灯，灰灯请看未验证原因。'
+    '1   先选范围，再看网络'='「只用网页聊天」只检查设备、浏览器、网络和隐私。浅灰的按需项目已跳过，取消勾选即可恢复完整检查。连接 DigiLink 后点「重新检查」，核对代理、防火墙与专用配置。'
     '2   按需查出口'='在「网络链路 → 公网出口」选择预期地区或「仅显示」。点「Cloudflare 检查一次」查代理出口。需要核对 IPv4、IPv6 和 DNS 时，再点「Firefox 深度检测」。第三方会看到测试出口。'
-    '3   外部链接先试一次'='使用普通测试链接，别用登录链接。点「打开本机测试链接」，在打开的 Firefox 窗口按 Ctrl+L，输入 about:support，核对配置文件夹是否为 ClaudeSafe。打开了其他浏览器或配置时，先别在里面登录。'
+    '3   需要打开外部链接时'='切回完整检查，在「浏览器隔离」中点「打开本机测试链接」。在打开的 Firefox 窗口按 Ctrl+L，输入 about:support，核对配置文件夹是否为 ClaudeSafe。打开了其他浏览器或配置时，先别在里面登录。'
     '4   断线时先停用'='本机代理端口消失时，安心灯只告警，不会替你退出 Claude。端口仍在也可能发生上游断线。要验证保护效果，先保存工作并关闭 Claude，再按「断线实测」的提示操作。'
     '5   用完再断开'='保存工作，关闭 Claude 网页和专用 Firefox，退出仍在运行的 Claude 客户端与 Claude Code，最后再断开 DigiLink。'
 }
@@ -570,6 +577,14 @@ function Add-DetailCard($panel,$check){
     }
     if($check.id -eq 'public-egress'){Add-EgressControls $body}
     if($check.id -eq 'timezone'){Add-DevicePresetControls $body}
+    if($script:latestReport.chatOnly -and $check.status -eq 'na'){
+        $heading.Foreground=Get-Brush $script:skipColor
+        $heading.Text="按需 · 已跳过  $($check.title)"
+        if(-not $desc.Text){$desc.Text='仅使用网页聊天时跳过此项目。'}
+        $tip.Text='需要核对时，回到完整界面，取消勾选「只用网页聊天」。'
+        $panel.Children.Add($border)|Out-Null
+        return
+    }
     if($check.id -eq 'external-link-test'){Add-ExternalLinkControls $body}
     if(-not $check.automated){
         $confirm=New-Object Windows.Controls.CheckBox; $confirm.IsChecked=($check.status -eq 'pass'); $confirm.Margin='0,10,0,0'; $confirm.Foreground=Get-Brush '#D7DCE3'
@@ -647,8 +662,12 @@ function Add-CategoryCard([string]$category,$items){
     $resultText=if($action){"发现 $action 项需要处理"}elseif($manual){"有 $manual 项待人工核对"}elseif($indeterminate){"有 $indeterminate 项无法确定"}elseif($confirmed){"含 $confirmed 项人工确认，详情可查有效期"}elseif($pass){'已检查的项目有明确通过证据'}elseif($na -eq $items.Count){'当前环境不使用此功能'}else{'仅完成状态盘点，不作安全结论'}
     $concern=Get-FirstConcern $items
     $session=$items | Where-Object id -eq 'firefox-session'
+    $skipped=$script:latestReport.chatOnly -and $category -in $script:chatSkipped -and $na -eq $items.Count
     if($concern){
         $resultText="$($concern.title) · $(Get-ActionHint $concern)"
+    }elseif($skipped){
+        $badgeLabel='按需 · 已跳过'; $badgeColor=$script:skipColor
+        $resultText='需要此项时取消勾选「只用网页聊天」。'
     }elseif($session){$resultText=$session.summary}
 
     $border=New-Object Windows.Controls.Border; $border.Background=Get-Brush '#1B222D'; $border.CornerRadius=9; $border.Padding='12,8'; $border.Margin='0,0,8,8'
@@ -656,6 +675,7 @@ function Add-CategoryCard([string]$category,$items){
     $top=New-Object Windows.Controls.DockPanel; $body.Children.Add($top)|Out-Null
     $badge=New-Object Windows.Controls.Border; $badge.Background=Get-Brush $badgeColor; $badge.CornerRadius=10; $badge.Padding='8,3'; $badge.HorizontalAlignment='Right'; [Windows.Controls.DockPanel]::SetDock($badge,'Right'); $top.Children.Add($badge)|Out-Null
     $badgeText=New-Object Windows.Controls.TextBlock; $badgeText.Text=$badgeLabel; $badgeText.Foreground='White'; $badgeText.FontWeight='Bold'; $badge.Child=$badgeText
+    if($skipped){$badgeText.Foreground=Get-Brush '#17202B'}
     $heading=New-Object Windows.Controls.TextBlock; $heading.Text=$categoryNames[$category]; $heading.FontSize=19; $heading.FontWeight='SemiBold'; $heading.Foreground='White'; $top.Children.Add($heading)|Out-Null
     $heading.ToolTip=$categoryHints[$category]
     $hint=New-Object Windows.Controls.TextBlock; $hint.Text=$categoryHints[$category]; $hint.TextTrimming='CharacterEllipsis'; $hint.Margin='0,3,0,2'; $hint.Foreground=Get-Brush '#AEB7C4'; $body.Children.Add($hint)|Out-Null
@@ -666,6 +686,7 @@ function Add-CategoryCard([string]$category,$items){
     $button.Add_Click({param($sender,$eventArgs) Show-CategoryDetails ([string]$sender.Tag)})
     [Windows.Controls.DockPanel]::SetDock($button,'Right'); $bottom.Children.Add($button)|Out-Null
     $counts=New-Object Windows.Controls.TextBlock; $counts.Text="自动 $pass · 人工 $confirmed · 待核 $manual · 未知 $indeterminate · 说明 $info · 不适用 $na"; $counts.FontSize=11; $counts.TextTrimming='CharacterEllipsis'; $counts.ToolTip=$counts.Text; $counts.VerticalAlignment='Center'; $counts.Foreground=Get-Brush '#AEB7C4'; $bottom.Children.Add($counts)|Out-Null
+    if($skipped){$counts.Text="跳过 $na 项 · 查看原因";$counts.ToolTip=$counts.Text}
     $border.Tag=$hint
     $cards.Children.Add($border)|Out-Null
 }
@@ -673,7 +694,10 @@ function Add-CategoryCard([string]$category,$items){
 function Update-FullDashboard {
     $cards.Children.Clear()
     $online=Get-OnlineNotice
-    $subtitle.Text=if($online){$online}else{'绿灯有证据，红灯需处理，灰灯未知或不适用'}
+    $subtitle.Text=if($script:lightPreferences.chatOnly){
+        if($online){"只查设备、浏览器、网络、隐私 · $online"}else{'只查设备、浏览器、网络、隐私 · 其余 3 类按需跳过'}
+    }elseif($online){$online}else{'绿灯有证据，红灯需处理，灰灯未知或不适用'}
+    $subtitle.ToolTip=$subtitle.Text
     if(-not $script:latestReport){
         $summary.Text=$script:auditMessage
         $summary.Foreground=Get-Brush '#AEB7C4'
@@ -693,7 +717,8 @@ function Update-FullDashboard {
     $hasGray=$false
     foreach($category in $categoryOrder){
         $items=@($report.checks | Where-Object category -eq $category)
-        if((Get-LampStatus $items) -eq 'unknown'){$hasGray=$true}
+        $skipGroup=$report.chatOnly -and $category -in $script:chatSkipped -and -not @($items | Where-Object status -ne 'na').Count
+        if(-not $skipGroup -and (Get-LampStatus $items) -eq 'unknown'){$hasGray=$true}
         Add-CategoryCard $category $items
     }
     $summary.Foreground=Get-Brush $(if($red){$lampColors.risk}elseif($hasGray -or $script:auditRunning -or $report.readiness -ne 'proceed-with-limits' -or $script:stateMessage){'#AEB7C4'}else{$lampColors.pass})
@@ -792,7 +817,7 @@ function Switch-LightLayout([bool]$small){
 
 function Get-LightHistoryText {
     $history=$script:lightPreferences.history
-    $lines=@('仅在本机保存灯色和时间。灰灯包括未知、未验证和不适用。','')
+    $lines=@('仅在本机保存灯色和时间。灰灯包括未知、未验证、不适用和按需跳过。','')
     if(-not $history.Count){$lines+='暂无记录。'}
     for($i=0;$i -lt $history.Count;$i++){
         $entry=$history[$i]
@@ -835,22 +860,29 @@ function Update-FloatingWindow {
         if(-not $script:auditRunning -and (Add-ClaudeLampHistory $script:lightPreferences 'UUUUUUU')){Save-LightPreferences}
         return
     }
-    $red=0; $green=0; $gray=0; $signature=''
+    $red=0; $green=0; $gray=0; $skipped=0; $signature=''
     foreach($category in $categoryOrder){
         $items=@($script:latestReport.checks | Where-Object category -eq $category)
         $status=Get-LampStatus $items
         if($status -eq 'risk'){$red++;$signature+='R'}elseif($status -eq 'pass'){$green++;$signature+='G'}else{$gray++;$signature+='U'}
         $lamp=$script:lights[$category]
         $lamp.Dot.Fill=Get-Brush $lampColors[$status]
+        if($script:latestReport.chatOnly -and $category -in $script:chatSkipped -and
+           -not @($items | Where-Object status -ne 'na').Count){
+            $skipped++
+            $lamp.Dot.Fill=Get-Brush $script:skipColor
+            $lamp.Button.ToolTip="$($categoryNames[$category]) · 网页聊天模式按需跳过。点开详情可查看原因。"
+            continue
+        }
         $manual=@($items | Where-Object {-not $_.automated -and $_.status -eq 'pass'}).Count
         $evidence=if($manual){"含 $manual 项人工确认。"}else{''}
         $lamp.Button.ToolTip="$($categoryNames[$category]) · $(Get-LampDescription $status)。$evidence"
         $session=$items | Where-Object id -eq 'firefox-session'
         if($session){$lamp.Button.ToolTip += "`n$($session.summary)"}
     }
-    $overall=if($red){'risk'}elseif($gray){'unknown'}else{'pass'}
+    $overall=if($red){'risk'}elseif($gray -gt $skipped -or -not $green){'unknown'}else{'pass'}
     $overallDot.Fill=Get-Brush $lampColors[$overall]
-    $floatState.Text=if($script:watchAlert){'代理异常，请检查'}elseif($script:auditRunning){'复查中 · 上次结果'}elseif($red){"$red 个红灯，需要处理"}elseif($gray){"$green 个绿灯，$gray 个灰灯"}elseif($script:latestReport.counts.confirmed){"7 个绿灯，含人工确认"}else{'7 类均有通过证据'}
+    $floatState.Text=if($script:watchAlert){'代理异常，请检查'}elseif($script:auditRunning){'复查中 · 上次结果'}elseif($red){"$red 个红灯，需要处理"}elseif($skipped){"网页 · 绿 $green 灰 $($gray-$skipped) 跳过 $skipped"}elseif($gray){"$green 个绿灯，$gray 个灰灯"}elseif($script:latestReport.counts.confirmed){"7 个绿灯，含人工确认"}else{'7 类均有通过证据'}
     $floatState.Foreground=Get-Brush $(if($script:auditRunning -and -not $script:watchAlert){'#AEB7C4'}else{$lampColors[$overall]})
     $stamp=([datetime]$script:latestReport.generatedAt).ToLocalTime().ToString('HH:mm:ss')
     $auto=if($autoRefresh.IsChecked){'每 60 秒复查'}else{'自动复查已暂停'}
@@ -859,6 +891,7 @@ function Update-FloatingWindow {
 }
 
 function Update-AllViews {
+    $chatOnlyBox.IsEnabled=(-not $script:auditRunning -and -not $script:testProcess -and -not $script:presetPrompt)
     $testButton.IsEnabled=($null -ne $script:latestReport -and -not $script:auditRunning -and
         -not $script:testProcess -and [IO.File]::Exists($script:probePath) -and
         @($script:latestReport.checks | Where-Object {$_.id -eq 'proxy-listener' -and $_.status -eq 'pass'}).Count -eq 1)
@@ -907,6 +940,27 @@ function Get-OnlineArguments([bool]$Simple,[bool]$Deep,[string]$Country){
     return $arguments
 }
 
+function Get-ChatArgument {
+    if($script:lightPreferences.chatOnly){return ' -ChatOnly'}
+    return ''
+}
+
+function Set-ChatScope([bool]$enabled){
+    if($script:auditRunning -or $script:testProcess -or $script:presetPrompt -or $script:shuttingDown){
+        $chatOnlyBox.IsChecked=[bool]$script:lightPreferences.chatOnly
+        return
+    }
+    if([bool]$script:lightPreferences.chatOnly -eq $enabled){return}
+    $script:lightPreferences.chatOnly=$enabled
+    $chatOnlyBox.IsChecked=$enabled
+    # Preserve all personal confirmations. A scope change is not an outage.
+    $script:latestReport=$null
+    $script:egressCache.Clear()
+    $script:expiredRows.Clear()
+    Save-LightPreferences
+    if(-not $SelfTest){Run-Audit}
+}
+
 function Run-Audit {
     param([switch]$WithEgress,[switch]$WithBrowserNetwork)
     if($script:auditRunning -or $script:shuttingDown -or $script:presetPrompt){return}
@@ -921,6 +975,7 @@ function Run-Audit {
         $start=[Diagnostics.ProcessStartInfo]::new()
         $start.FileName=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
         $start.Arguments="-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$collector`" -Json"
+        $start.Arguments+=Get-ChatArgument
         $start.Arguments+=Get-OnlineArguments $script:egressRequested $script:browserRequested $script:egressCountry
         if($ConfigPath){
             $file=(Get-Item -LiteralPath $ConfigPath -Force -ErrorAction Stop)
@@ -958,6 +1013,8 @@ function Receive-Audit {
         if($script:watchInvalidated){Run-Audit;return}
         $mode=if($script:browserRequested){'browser-network'}elseif($script:egressRequested){'proxy-egress'}else{'offline-local'}
         if($report.schemaVersion -ne 3 -or -not $report.generatedAt -or $report.mode -ne $mode){throw 'Invalid collector output.'}
+        if(($null -ne $report.chatOnly -and $report.chatOnly -isnot [bool]) -or
+           [bool]$report.chatOnly -ne [bool]$script:lightPreferences.chatOnly){throw 'Mismatched check scope'}
         $age=[DateTimeOffset]::UtcNow - [DateTimeOffset]$report.generatedAt
         if($age.TotalSeconds -ge 120 -or $age.TotalSeconds -lt -5){throw 'Stale report.'}
         $ids=@{}
@@ -1054,10 +1111,11 @@ function Set-ListenerPresence([bool]$present){
 }
 
 function Start-DisconnectGuide {
-    if(-not $testButton.IsEnabled -or $script:testProcess){return}
+    if($SelfTest -or -not $testButton.IsEnabled -or $script:testProcess){return}
     try{
         $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
         $arguments="-NoLogo -NoProfile -STA -ExecutionPolicy RemoteSigned -File `"$script:probePath`" -FromDashboard"
+        $arguments+=Get-ChatArgument
         if($ConfigPath){
             $cfg=Get-Item -LiteralPath $ConfigPath -Force
             if($cfg -isnot [IO.FileInfo] -or $cfg.FullName -match '["\x00-\x1f]'){throw 'Invalid configuration path.'}
@@ -1090,6 +1148,7 @@ function Test-AuditFreshness {
 }
 
 $refresh.Add_Click({Run-Audit})
+$chatOnlyBox.Add_Click({Set-ChatScope ($chatOnlyBox.IsChecked -eq $true)})
 $autoRefresh.Add_Click({Update-AllViews})
 $floatRefresh.Add_Click({Run-Audit})
 $openFull.Add_Click({Show-FullDashboard})
@@ -1158,6 +1217,41 @@ if($SelfTest){
             throw 'Missing priority or unverified explanation'
         }
         'PASS local usage guide, toolbar, actionable priority and inactive link test'
+        $initialReport=$script:latestReport
+        $initialAlert=$script:watchAlert; $script:watchAlert=''
+        $script:egressCache['dummy']=@{}
+        $script:auditRunning=$true
+        Set-ChatScope $true
+        $script:auditRunning=$false
+        if($script:lightPreferences.chatOnly -or -not $script:latestReport){throw 'Changed scope during audit'}
+        Set-ChatScope $true
+        if($script:latestReport -or $script:egressCache.Count -or (Get-ChatArgument) -ne ' -ChatOnly'){throw 'Scope transition retained results'}
+        $testRows=@(foreach($cat in $categoryOrder){
+            [pscustomobject]@{
+                id='fixture';category=$cat;title='fixture';status=if($cat -in $script:chatSkipped){'na'}else{'pass'}
+                automated=$true;summary='fixture';remediation='';evidence=@()
+            }
+        })
+        $script:latestReport=[pscustomobject]@{chatOnly=$true;checks=$testRows;generatedAt=(Get-Date).ToString('o')}
+        Update-ClaudeSafetyReport $script:latestReport
+        Update-AllViews
+        $titleRow.Measure([Windows.Size]::new(690,[double]::PositiveInfinity))
+        $titleRow.Arrange([Windows.Rect]::new(0,0,690,$titleRow.DesiredSize.Height))
+        if($cards.Children.Count -ne 7 -or $chatOnlyBox.ActualWidth -lt 75 -or $subtitle.ActualWidth -lt 290 -or
+           $floatState.Text -notmatch '跳过 3' -or (Get-FirstConcern $testRows) -or
+           $overallDot.Fill.Color -ne (Get-Brush $lampColors.pass).Color -or
+           @($script:lights.Values|Where-Object {$_.Button.ToolTip -match '按需跳过'}).Count -ne 3){
+            throw 'Chat mode scope or narrow title bar check failed'
+        }
+        $testRows[0].id='external-link-test'
+        $skipPanel=New-Object Windows.Controls.StackPanel
+        Add-DetailCard $skipPanel $testRows[0]
+        if(@($skipPanel.Children[0].Child.Children|Where-Object {$_ -is [Windows.Controls.Button]}).Count){throw 'Skipped external test button visible'}
+        Set-ChatScope $false
+        if($chatOnlyBox.IsChecked -or (Get-ChatArgument) -or $script:latestReport){throw 'Failed to return to full mode'}
+        $script:latestReport=$initialReport; $script:watchAlert=$initialAlert
+        Update-AllViews
+        'PASS chat-only switch, skipped categories, narrow title, local refresh and return to full mode'
         # Measure at less than the minimum detail window width, including the scroll bar.
         $script:detailPanel.Measure([Windows.Size]::new(530,[double]::PositiveInfinity))
         $script:detailPanel.Arrange([Windows.Rect]::new(0,0,530,$script:detailPanel.DesiredSize.Height))

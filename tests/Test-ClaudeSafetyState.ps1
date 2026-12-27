@@ -101,7 +101,27 @@ try{
         $s=Read-ClaudeConfirmationState $path
         Assert-SafetyState ($s.invalid -and $s.entries.Count -eq 0) 'legacy or malformed states never trusted'
     }
+    foreach($id in 'account-review','connectors','external-content','plugin-access','external-link-test'){
+        $full=New-SafetyFixture $id
+        $state=New-ClaudeConfirmationState
+        Sync-ClaudeSafetyConfirmations $full $state $now
+        Set-ClaudeSafetyConfirmation $full $state $full.checks[1] $true $now
+        $chat=New-SafetyFixture $id
+        $chat | Add-Member -NotePropertyName chatOnly -NotePropertyValue $true
+        $chat.checks[1].status='na';$chat.checks[1].automated=$true;$chat.checks[1].confirmationKey=''
+        Sync-ClaudeSafetyConfirmations $chat $state ($now+60)
+        Assert-SafetyState ($chat.counts.confirmed -eq 0 -and $chat.counts.na -eq 1 -and $state.entries[$id].utc -eq $now) "dormant $id is not accepted or renewed in chat"
+        Sync-ClaudeSafetyConfirmations $full $state ($now+120)
+        Assert-SafetyState ($full.counts.confirmed -eq 1) "full mode restores valid $id"
+        Sync-ClaudeSafetyConfirmations $chat $state ($now+(Get-ClaudeConfirmationLifetime $chat.checks[1]))
+        Assert-SafetyState ($state.entries.Count -eq 0) "dormant $id still expires"
+    }
     $ui=Read-ClaudeLightPreferences $uiPath
+    Assert-SafetyState ($ui.chatOnly -is [bool] -and -not $ui.chatOnly) 'new installations keep full checks'
+    [IO.File]::WriteAllText($uiPath,'{"compact":true,"chatOnly":"true"}')
+    $ui=Read-ClaudeLightPreferences $uiPath
+    Assert-SafetyState ($ui.compact -and -not $ui.chatOnly) 'wrong preference type cannot skip checks'
+    $ui.chatOnly=$true
     Assert-SafetyState (Add-ClaudeLampHistory $ui 'UUUUUUU' $now) 'initial lamp signature'
     Assert-SafetyState (-not (Add-ClaudeLampHistory $ui 'UUUUUUU' ($now+1))) 'deduplicate history'
     foreach($i in 1..40){
@@ -112,6 +132,7 @@ try{
     Write-ClaudePrivateState $uiPath $ui
     $ui=Read-ClaudeLightPreferences $uiPath
     Assert-SafetyState ($ui.compact -and $ui.history.Count -eq 30 -and $ui.history[0].lamps -eq 'GRUGRUG') 'bounded anonymous change-only history'
+    Assert-SafetyState ($ui.chatOnly -is [bool] -and $ui.chatOnly) 'saved chat-only preference reloaded'
     $primary=@{Left=0;Top=0;Right=1920;Bottom=1080}
     $second=@{Left=-1500;Top=0;Right=0;Bottom=680}
     $pos=Get-ClaudeLightBounds @($primary,$second) $ui 445 100

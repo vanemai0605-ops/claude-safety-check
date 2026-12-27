@@ -1,11 +1,51 @@
 ﻿#Requires -Version 5.1
 # Read local settings only. Do not resolve names, load PAC files or log their contents.
+# Read only CurrentStatus. This checks the calling process, never requests
+# permission, obtains coordinates or infers Firefox's access from PowerShell.
+function Read-ClaudeLocationAccess {
+    $query={
+        $ErrorActionPreference='Stop'
+        $api=[Windows.Devices.Enumeration.DeviceAccessInformation,Windows.Devices.Enumeration,ContentType=WindowsRuntime]
+        $location=[Windows.Devices.Enumeration.DeviceClass,Windows.Devices.Enumeration,ContentType=WindowsRuntime]::Location
+        $info=$api::CreateFromDeviceClass($location)
+        [string]$info.CurrentStatus
+    }
+    try{
+        if($PSVersionTable.PSEdition -eq 'Desktop'){
+            $value=& $query
+        }else{
+            # PowerShell 7 has no native WinRT type projection. Only a fixed
+            # in-memory command is passed to the system's Windows PowerShell.
+            $p=[Diagnostics.Process]::new()
+            try{
+                $p.StartInfo.FileName=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+                $p.StartInfo.Arguments='-NoLogo -NoProfile -NonInteractive -Command "' + $query.ToString().Trim() + '"'
+                $p.StartInfo.UseShellExecute=$false
+                $p.StartInfo.CreateNoWindow=$true
+                $p.StartInfo.RedirectStandardOutput=$true
+                $p.StartInfo.RedirectStandardError=$true
+                if(-not $p.Start()){return 'Unknown'}
+                $stdout=$p.StandardOutput.ReadToEndAsync()
+                $stderr=$p.StandardError.ReadToEndAsync()
+                if(-not $p.WaitForExit(4500)){
+                    try{$p.Kill()}catch{}
+                    return 'Unknown'
+                }
+                if($p.ExitCode -ne 0 -or -not $stdout.Wait(1000) -or -not $stderr.Wait(1000) -or $stderr.Result){return 'Unknown'}
+                $value=$stdout.Result.Trim()
+            }finally{$p.Dispose()}
+        }
+        if($value -is [string] -and $value -cin 'Allowed','DeniedBySystem','DeniedByUser','Unspecified'){return $value}
+    }catch{}
+    return 'Unknown'
+}
+
 function Get-ClaudeLocationAudit {
     $base='SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location'
-    $keys=[ordered]@{'设备总开关'="HKLM:\$base";'当前用户'="HKCU:\$base";'桌面应用'="HKCU:\$base\NonPackaged"}
-    $labels=@{Deny='关闭';Allow='允许';Prompt='询问';Unknown='未能确认'}
+    $keys=[ordered]@{'设备'="HKLM:\$base";'用户'="HKCU:\$base";'桌面应用'="HKCU:\$base\NonPackaged"}
+    $labels=@{Deny='拒绝';Allow='允许';Prompt='询问';Unknown='未能确认'}
     $states=@()
-    $evidence=@()
+    $saved=@()
     foreach ($name in $keys.Keys) {
         $state='Unknown'
         try {
@@ -13,18 +53,28 @@ function Get-ClaudeLocationAudit {
             if ($value -is [string] -and $value -in 'Allow','Deny','Prompt') {$state=$value}
         } catch {}
         $states+=$state
-        $evidence+="$name · $($labels[$state])"
+        $saved+="$name $($labels[$state])"
     }
+    $access='Unknown'
+    try{$value=Read-ClaudeLocationAccess
+        if($value -is [string] -and $value -cin 'Allowed','DeniedBySystem','DeniedByUser'){$access=$value}
+    }catch{}
+    $accessLabel=@{Allowed='允许';DeniedBySystem='系统拒绝';DeniedByUser='用户权限拒绝';Unknown='未能确认'}
+    $evidence=@("检查程序的定位权限 · $($accessLabel[$access])",('保存的权限记录 · '+($saved -join '，')),
+        '只查询权限，没有读取位置。Firefox 网页定位和网站授权另查。')
     $status='unknown'
-    $summary='定位开关未能完整核对，请按需查看 Windows 定位设置。'
-    if ($states[0] -eq 'Deny') {
+    $summary='无法确认定位总开关。请以 Windows「位置」页面第一项为准。'
+    if($states[0] -eq 'Deny' -and $access -in 'DeniedBySystem','DeniedByUser'){
         $status='pass'
-        $summary=if ('Allow' -in $states[1..2]) {'设备定位已关闭，下级仍保留允许设置。'} else {'设备定位总开关已关闭。'}
-    } elseif ($states[0] -eq 'Allow' -and 'Unknown' -notin $states -and 'Prompt' -notin $states) {
+        $summary='设备记录为拒绝，Windows 也拒绝了检查程序的定位访问。'
+    }elseif($access -in 'DeniedBySystem','DeniedByUser'){
+        $summary='Windows 已拒绝检查程序定位。无法据此确认总开关，若设置显示「关」就不用操作。'
+    }elseif($access -eq 'Allowed' -and $states[0] -eq 'Allow' -and $states[1] -eq 'Allow' -and $states[2] -eq 'Allow'){
         $status='review'
-        $summary='设备定位已开启，请按使用需要核对用户和桌面应用权限。'
+        $summary='检查程序有定位权限。若希望关闭，请核对系统开关。未读取位置。'
+    }elseif($access -eq 'Allowed'){
+        $summary='检查程序可以访问定位，保存的权限记录不一致或不完整。请核对系统设置。'
     }
-    $evidence+='只读取权限开关，无法判断应用是否调用过定位。'
     return [pscustomobject]@{Status=$status;Summary=$summary;Evidence=$evidence}
 }
 

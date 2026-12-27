@@ -100,6 +100,23 @@ try{
     # Extract only the validator AST to keep this suite independent of host inventory.
     $parserErrors=$null
     $tree=[Management.Automation.Language.Parser]::ParseFile((Join-Path $skill 'scripts\Collect-ClaudeSafety.ps1'),[ref]$null,[ref]$parserErrors)
+    # Run just the scope decision with spies, without touching a real profile.
+    $addNode=$tree.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Add-Check'},$true)
+    $codeBlock=@($tree.EndBlock.Statements|Where-Object {
+        $_ -is [Management.Automation.Language.IfStatementAst] -and $_.Clauses[0].Item1.Extent.Text.Trim() -eq '$ChatOnly' -and
+        $_.Extent.Text.Contains('Get-ClaudeActivity')
+    })
+    Assert-Collector ($addNode -and $codeBlock.Count -eq 1) 'chat guard encloses Code reads'
+    $chatScope=[scriptblock]::Create('param([bool]$ChatOnly) '+$addNode.Extent.Text+[Environment]::NewLine+
+        '$script:Checks=[Collections.Generic.List[object]]::new()'+[Environment]::NewLine+
+        'function Get-ClaudeActivity {throw "activity read"}; function Get-ClaudePermissions {throw "permission read"}'+[Environment]::NewLine+
+        $codeBlock[0].Extent.Text+[Environment]::NewLine+
+        'foreach($id in "account-review","connectors","plugin-access","external-content","external-handler","external-link-test","firefox-default-profile"){Add-Check $id "浏览器隔离" "title" "unknown" "pending" @("old") "tip" $false}'+[Environment]::NewLine+
+        'Add-Check "firefox-proxy-guard" "网络链路" "guard" "risk" "missing" @() "tip" $true $true'+[Environment]::NewLine+
+        '$script:Checks.ToArray()')
+    $sample=@(& $chatScope $true)
+    Assert-Collector (@($sample|Where-Object {$_.status -eq 'na' -and $_.automated -and -not $_.blocking -and -not $_.confirmationKey -and -not $_.evidence.Count}).Count -eq 9) 'nine chat exclusions without reading Code'
+    Assert-Collector ($sample[-1].status -eq 'risk' -and $sample[-1].blocking) 'proxy risk stays blocking'
     $validator=@($tree.EndBlock.Statements | Where-Object {
         $_ -is [Management.Automation.Language.IfStatementAst] -and $_.Clauses[0].Item1.Extent.Text.Trim() -eq '$ConfigPath'
     })

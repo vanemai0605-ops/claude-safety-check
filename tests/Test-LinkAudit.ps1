@@ -25,7 +25,10 @@ $lockState='locked'
 $command='"'+$testExe+'" --no-remote --profile "'+$profileDir+'" "https://private.invalid/?secret=123"'
 $process=[pscustomobject]@{ExecutablePath=$testExe;CommandLine=$command}
 $simulated=@($process)
-function Get-ClaudeLinkAssociation($Scheme) {return $choices[$Scheme]}
+$linkReads=@{association=0;defaults=0}
+$defaultsReader=${function:Get-ClaudeLinkDefaults}
+function Get-ClaudeLinkAssociation($Scheme) {$linkReads.association++;return $choices[$Scheme]}
+function Get-ClaudeLinkDefaults($Directory) {$linkReads.defaults++; & $defaultsReader $Directory}
 function Get-ClaudeLinkProcesses {return $simulated}
 function Get-ClaudeFirefoxSession {return $lockState}
 function Read-LinkFixture {Get-ClaudeLinkAudit -Entry $testEntry}
@@ -37,7 +40,19 @@ try {
     [IO.File]::WriteAllLines($profiles,[string[]]$profileIni)
     [IO.File]::WriteAllLines($installs,[string[]]$installIni)
     [IO.File]::WriteAllText($saved,'user_pref("intl.accept_languages", "zh-CN, zh, en-US, en");')
+    $chat=Get-ClaudeLinkAudit -Entry $testEntry -ChatOnly
+    Assert-Link ($linkReads.association -eq 0 -and $linkReads.defaults -eq 0) 'chat only skips both external link data sources'
+    foreach ($skipped in $chat.Handler,$chat.DefaultProfile) {
+        Assert-Link ($skipped.Status -eq 'na' -and $skipped.Summary -match '跳过' -and $skipped.Evidence -is [array] -and $skipped.Evidence.Count -eq 0) 'chat only has explicit skipped status without evidence'
+    }
+    Assert-Link ($chat.Binding -ceq '' -and $chat.Running.Status -eq 'pass' -and $chat.Languages.Evidence[0] -match 'zh-cn, zh, en-us, en') 'chat only retains process and language checks without link binding'
+    $testEntry.Valid=$false
+    $chat=Get-ClaudeLinkAudit -Entry $testEntry -ChatOnly
+    Assert-Link ($chat.Handler.Status -eq 'na' -and $chat.DefaultProfile.Status -eq 'na' -and $chat.Running.Status -eq 'unknown' -and $chat.Languages.Status -eq 'unknown' -and $chat.Binding -ceq '') 'chat only retains unknowns on invalid entry'
+    Assert-Link ($linkReads.association -eq 0 -and $linkReads.defaults -eq 0) 'invalid entry cannot trigger external link reads in chat only'
+    $testEntry.Valid=$true
     $a=Read-LinkFixture
+    Assert-Link ($linkReads.association -eq 2 -and $linkReads.defaults -eq 1) 'regular audit still inspects both associations and defaults'
     Assert-Link ($a.Handler.Status -eq 'pass' -and $a.Handler.Evidence.Count -eq 2) 'both effective handlers point to expected executable'
     Assert-Link ($a.DefaultProfile.Status -eq 'pass') 'install-specific default overrides legacy default'
     Assert-Link ($a.Running.Status -eq 'pass') 'quoted path, executable and lock match'
