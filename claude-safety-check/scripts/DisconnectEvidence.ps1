@@ -16,6 +16,7 @@ function Get-ClaudeProbeIssue($Probe,$Trace){
     if($Probe.cancel -eq 'trace-not-started'){return 'trace-start'}
     if($Trace.timeout -eq $true){return 'trace-timeout'}
     if($Probe.cancel -eq 'baseline' -or $Probe.steps.before -in 'timeout','failed'){return 'baseline'}
+    if($Probe.cancel -eq 'port-state-unknown'){return 'port-state-unknown'}
     if($Probe.cancel -eq 'no-confirmed-port-closure'){return 'still-listening'}
     if($Probe.cancel -eq 'port-reopened-early'){return 'reopened-early'}
     if($Probe.cancel -eq 'reconnect-not-observed' -or $Probe.steps.after -in 'timeout','failed'){return 'recovery'}
@@ -33,6 +34,7 @@ function Get-ClaudeProbeIssueText([string]$Issue) {
         'trace-start' {return 'Windows 事件采样未启动，尚未测试网页和 DNS。请保持 DigiLink 连接，核对管理员授权。'}
         'trace-timeout' {return '等待测试完成超时，请先恢复 DigiLink 再重试。'}
         'baseline' {return '断开前未能访问测试页，请保持 DigiLink 连接，检查示例网站是否可访问。'}
+        'port-state-unknown' {return '无法确认本机端口是否关闭，本轮不算通过。请先恢复 DigiLink。'}
         'still-listening' {return '未确认本地代理端口关闭。请核对 DigiLink 的断开方式。'}
         'reopened-early' {return '采样结束前代理已恢复，本轮无法判断。'}
         'recovery' {return '未确认重连后能恢复访问。请先检查 DigiLink。'}
@@ -153,9 +155,17 @@ function Set-ClaudeProbeFindings($Report,[string]$Path=(Get-ClaudeProbePath)) {
         $r=ConvertFrom-Json -InputObject $raw -ErrorAction Stop
         if(($r.utc -isnot [int] -and $r.utc -isnot [long]) -or $r.profile -isnot [string] -or $r.web -isnot [string] -or
            ($r.schema -isnot [int] -and $r.schema -isnot [long])){return}
-        if($r.schema -ne 1 -or $r.profile -ne $Report.profileId -or $r.utc -is [array]){return}
+        if($r.schema -ne 1){return}
         $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-        if([long]$r.utc -gt $now -or $now-[long]$r.utc -ge 86400){return}
+        $reason=if($r.profile -ne $Report.profileId){'原记录来自不同的浏览器配置，请重新实测。'}
+            elseif($r.utc -gt $now){'原记录的时间比现在晚，请先核对系统时间。'}
+            elseif($r.utc -le ($now-86400)){'上次断线实测已满 24 小时，请重新实测。'}
+        if($reason){
+            foreach($item in $Report.checks){
+                if($item.id -in 'kill-switch','dns-disconnect-test' -and $item.status -eq 'unknown'){$item.summary=$reason}
+            }
+            return
+        }
         $message=if($r.issue -is [string]){Get-ClaudeProbeIssueText $r.issue}else{''}
         $stamp=[DateTimeOffset]::FromUnixTimeSeconds([long]$r.utc).ToLocalTime().ToString('MM-dd HH:mm')
         $webCheck=@($Report.checks|Where-Object id -eq 'kill-switch')
@@ -166,7 +176,12 @@ function Set-ClaudeProbeFindings($Report,[string]$Path=(Get-ClaudeProbePath)) {
             $r.webKey -eq $webCheck[0].confirmationKey -and $r.dnsKey -eq $dnsCheck[0].confirmationKey -and
             $webCheck[0].status -notin 'review','risk' -and $dnsCheck[0].status -notin 'review','risk'
         foreach($check in $Report.checks){
-            if($check.status -in 'risk','review' -or $check.id -notin 'kill-switch','dns-disconnect-test' -or $check.confirmationKey -notmatch '^[a-f0-9]{64}$'){continue}
+            if($check.status -in 'risk','review' -or $check.id -notin 'kill-switch','dns-disconnect-test'){continue}
+            if($check.confirmationKey -notmatch '\A[a-f0-9]{64}\z'){
+                if($check.status -eq 'unknown'){$check.summary='缺少当前环境信息，不能沿用原记录。请检查 DigiLink 和防火墙。'}
+                continue
+            }
+            if(-not $pair -and $check.status -eq 'unknown'){$check.summary='原记录与当前网络、程序或保护设置不匹配，请重新实测。'}
             $web=$check.id -eq 'kill-switch'
             $key=if($web){$r.webKey}else{$r.dnsKey}
             $status=if($web){$r.web}else{$r.dns}

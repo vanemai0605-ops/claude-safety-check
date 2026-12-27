@@ -107,7 +107,7 @@ try{
     $assessment=Get-ClaudeProbeAssessment $sample $audit
     $after=Get-DisconnectContext
     if($after.Report.probeBinding -ne $before.Report.probeBinding -or $after.Firefox -ne $before.Firefox){
-        throw '本轮检查期间程序、端口、规则或专用配置发生变化，本次无法确认。'
+        throw '实测前后网络、代理设置、程序或保护规则有变化。请等原线路恢复稳定后重试，本次未记为通过。'
     }
     Save-ClaudeProbeFindings $after.Report $assessment
     $labels=@{pass='本次通过';risk='风险';review='需核对';unknown='证据不足'}

@@ -181,3 +181,14 @@ foreach($badKey in '',('Z'*64),('A'*64),('a'*63)){
 $report=New-EgressReport
 ($report.checks | Where-Object id -eq 'firefox-connections').status='risk'
 Assert-MockedEgress $report 'unknown' 0 'network risk blocks public request'
+foreach($layer in 'proxy-layers','proxy-bypass','ipv6-local'){
+    $report=New-EgressReport
+    $report.checks+=[pscustomobject]@{id=$layer;category='网络链路';status='review'}
+    Assert-MockedEgress $report 'pass' 1 "independent $layer note permits pinned probe"
+    $report=New-EgressReport
+    $report.checks+=[pscustomobject]@{id=$layer;category='网络链路';status='risk'}
+    Assert-MockedEgress $report 'unknown' 0 "active $layer risk still blocks"
+}
+$report=New-EgressReport
+($report.checks | Where-Object id -eq 'firefox-connections').status='review'
+Assert-MockedEgress $report 'unknown' 0 'direct connection review remains blocking'

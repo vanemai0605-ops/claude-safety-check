@@ -34,7 +34,7 @@ function Get-LampStatus($items){
 }
 
 function Get-ClaudeConfirmationLifetime($check){
-    if($check.id -in 'dns-disconnect-test','kill-switch','public-egress'){return 86400}
+    if($check.id -in 'dns-disconnect-test','kill-switch','public-egress','external-link-test','upstream-loss-test'){return 86400}
     return 2592000
 }
 

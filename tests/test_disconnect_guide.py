@@ -1,5 +1,6 @@
 """Offline control-flow tests. No browser, sockets, ETW, Tk, or installed proxy."""
 import ctypes
+import errno
 import http.server
 import importlib.util
 import io
@@ -80,11 +81,24 @@ class Fixture(unittest.TestCase):
     def test_binding(self):
         self.assertEqual(self.p.PREF.count('_port", 18451);'), 2)
         s = self.socket.return_value.__enter__.return_value
-        s.connect_ex.side_effect = [0, 10061]
-        self.assertTrue(self.g.listening())
-        self.assertFalse(self.g.listening())
+        s.connect_ex.side_effect = [0, 10061, errno.ECONNREFUSED]
+        self.assertIs(self.g.listening(), True)
+        self.assertIs(self.g.listening(), False)
+        self.assertIs(self.g.listening(), False)
         s.connect_ex.assert_called_with(("127.0.0.1", 18451))
-        s.settimeout.assert_called_with(.35)
+        s.settimeout.assert_called_with(2.5)
+
+    def test_timeout_access_denied_and_socket_errors_inconclusive(self):
+        s = self.socket.return_value.__enter__.return_value
+        errors = [10060, 10013, 10035, errno.ETIMEDOUT, errno.EACCES, errno.EWOULDBLOCK,
+                  errno.EHOSTUNREACH, -1, TimeoutError(), OSError("private")]
+        s.connect_ex.side_effect = errors
+        for error in errors:
+            with self.subTest(error=error):
+                self.assertIsNone(self.g.listening())
+        self.socket.side_effect = PermissionError("private")
+        self.assertIsNone(self.g.listening())
+        self.assertNotIn("private", str(self.p.result))
 
     def test_bad_bindings(self):
         for port in (0, -1, True, 65536, "7892", None, 3.5):
@@ -212,6 +226,32 @@ class Fixture(unittest.TestCase):
         self.assertEqual(self.p.result["cancel"], "no-confirmed-port-closure")
         self.assertFalse(self.p.result.get("actualPortClosed"))
 
+    def test_unknown_sample_breaks_consecutive_refusals(self):
+        self.p.result["steps"]["before"] = "response"
+        for samples in ([False, None], [None, False], [None, None]):
+            with self.subTest(samples=samples):
+                self.p.result.pop("cancel", None)
+                self.g.listening = Mock(side_effect=samples)
+                self.g.time.monotonic.side_effect = [1, 2, 60]
+                self.assertFalse(self.g.before("down_site"))
+                self.assertEqual(self.p.result["cancel"], "no-confirmed-port-closure")
+                self.assertFalse(self.p.result.get("actualPortClosed"))
+
+    def test_uncertain_port_before_dns_stops_test(self):
+        self.g.listening = Mock(return_value=None)
+        self.assertFalse(self.g.before("down_dns"))
+        self.assertEqual(self.p.result["cancel"], "port-state-unknown")
+        self.assertIn("无法确认", self.g.explain_failure()[0])
+
+    def test_uncertain_port_after_either_sample_blocks_pass(self):
+        self.g.listening = Mock(return_value=None)
+        for step in ("down_site", "down_dns"):
+            with self.subTest(step=step):
+                self.p.result.pop("cancel", None)
+                self.assertFalse(self.g.after(step, "failed"))
+                self.assertIs(self.p.result[step+"Closed"], False)
+                self.assertEqual(self.p.result["cancel"], "port-state-unknown")
+
     def test_reopened_before_dns(self):
         self.g.listening = Mock(return_value=True)
         self.assertFalse(self.g.before("down_dns"))
@@ -229,6 +269,16 @@ class Fixture(unittest.TestCase):
         self.g.time.monotonic.side_effect = [1, 2, 60]
         self.assertFalse(self.g.before("after"))
         self.assertEqual(self.p.result["cancel"], "reconnect-not-observed")
+
+    def test_never_confirmed_recovery(self):
+        for samples in ([None], [True, None], [True, False]):
+            with self.subTest(samples=samples):
+                self.p.result.pop("cancel", None)
+                self.g.listening = Mock(side_effect=samples)
+                self.g.time.monotonic.side_effect = [1, 2, 60]
+                self.assertFalse(self.g.before("after"))
+                self.assertEqual(self.p.result["cancel"], "reconnect-not-observed")
+                self.assertFalse(self.p.result.get("portReopened"))
 
     def worker(self, listeners, run=None):
         self.g.listening = Mock(side_effect=listeners)
@@ -255,6 +305,12 @@ class Fixture(unittest.TestCase):
         self.assertIn("18451", self.g.desc.configure.call_args.kwargs["text"])
         self.assertEqual(self.p.result["cancel"], "no-listener-at-start")
         self.p.run.assert_not_called()
+
+    def test_unknown_at_start_does_not_begin_trace(self):
+        self.assertIn("核对", self.worker([None, None]))
+        self.assertEqual(self.p.result["cancel"], "port-state-unknown")
+        self.p.run.assert_not_called()
+        self.assertFalse((self.temp / "user.ready").exists())
 
     def test_trace_failed(self):
         (self.temp / "trace-result.json").touch()
@@ -284,7 +340,7 @@ class Fixture(unittest.TestCase):
         self.assertIn("未完成", self.worker([True, True], RuntimeError("cleanup")))
         self.assertEqual(self.p.result["incomplete"], "RuntimeError")
 
-    def replay(self, **changes):
+    def replay(self, final=True, **changes):
         outcomes = {**STEPS, **changes}
         def run(label, steps):
             self.assertEqual(label, "live")
@@ -295,7 +351,17 @@ class Fixture(unittest.TestCase):
                 self.p.result["steps"][step] = outcomes[step]
                 self.p.after_step(step, outcomes[step])
         (self.temp / "trace.ready").touch()
-        return self.worker([True, False, False, False, False, False, True, True], run)
+        return self.worker([True, False, False, False, False, False, True, True, final], run)
+
+    def test_uncertain_final_sample_invalidates_persisted_recovery(self):
+        self.assertIn("核对", self.replay(final=None))
+        self.assertIs(self.p.result["portReopened"], False)
+        self.assertEqual(self.p.result["cancel"], "port-state-unknown")
+
+    def test_refused_final_sample_invalidates_persisted_recovery(self):
+        self.assertIn("重新连接", self.replay(final=False))
+        self.assertIs(self.p.result["portReopened"], False)
+        self.assertEqual(self.p.result["cancel"], "reconnect-not-observed")
 
     def test_four_steps_only_indicate_pending_trace(self):
         self.assertIn("网络已恢复", self.replay())

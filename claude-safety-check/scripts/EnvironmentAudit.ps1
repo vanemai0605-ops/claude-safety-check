@@ -37,13 +37,15 @@ function Get-ClaudeFirewallState {
     return @{Status='pass';Summary='Windows 防火墙运行中，域、专用和公用网络均已启用。';Evidence=$evidence}
 }
 
-function Get-ClaudeTimeStatusText {
-    # Explicit system binary, local status only. Limit the wait for the service.
+function Read-ClaudeLocalStatus {
+    param([ValidateSet('time','proxy')][string]$Kind)
+    # Explicit system binary, local status only. Use fixed arguments and a bounded wait.
     $p=[Diagnostics.Process]::new()
     $buffer=[IO.MemoryStream]::new()
     try {
-        $p.StartInfo.FileName=Join-Path ([Environment]::SystemDirectory) 'w32tm.exe'
-        $p.StartInfo.Arguments='/query /status /verbose'
+        $binary=if($Kind -eq 'time'){'w32tm.exe'}else{'netsh.exe'}
+        $p.StartInfo.FileName=Join-Path ([Environment]::SystemDirectory) $binary
+        $p.StartInfo.Arguments=if($Kind -eq 'time'){'/query /status /verbose'}else{'winhttp show proxy'}
         $p.StartInfo.UseShellExecute=$false
         $p.StartInfo.CreateNoWindow=$true
         $p.StartInfo.RedirectStandardOutput=$true
@@ -65,6 +67,10 @@ function Get-ClaudeTimeStatusText {
             try {
                 $encoding=[Text.Encoding]::GetEncoding($page,[Text.EncoderFallback]::ExceptionFallback,[Text.DecoderFallback]::ExceptionFallback)
                 $text=$encoding.GetString($bytes).TrimStart([char]0xfeff)
+                if ($Kind -eq 'proxy'){
+                    if (Read-ClaudeWinHttpStatus $text){return $text.Trim()}
+                    continue
+                }
                 if ($text -match '(?im)^\s*(Leap Indicator|Leap 指示符|闰秒指示符|閏秒指示器)\s*[:：]') {return $text}
             } catch {}
         }
@@ -73,6 +79,8 @@ function Get-ClaudeTimeStatusText {
         $p.Dispose()
     }
 }
+
+function Get-ClaudeTimeStatusText {return Read-ClaudeLocalStatus -Kind time}
 
 function Get-ClaudeClockState {
     $unknown=@{Status='unknown';Summary='未读到可核对的本机校时记录。';Evidence=@('只查询 Windows 时间服务，不访问时间服务器')}

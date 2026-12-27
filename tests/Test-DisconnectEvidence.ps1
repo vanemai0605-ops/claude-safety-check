@@ -171,6 +171,7 @@ try{
         Set-ClaudeProbeFindings $report $path
         Assert-ProbeResult ($report.checks[$i].status -eq 'unknown') "key $i mismatch"
         Assert-ProbeResult (-not @($report.checks | Where-Object status -eq 'pass').Count) "unpaired evidence $i"
+        Assert-ProbeResult ($report.checks[$i].summary -match '不匹配') "explain why key $i expired"
         $report.checks[$i].confirmationKey=''
         $blocked=$false
         try{Save-ClaudeProbeFindings $report $good $path}catch{$blocked=$true}
@@ -193,6 +194,8 @@ try{
         $report=New-ProbeReport
         Set-ClaudeProbeFindings $report $path
         Assert-ProbeResult (-not @($report.checks | Where-Object status -eq 'pass').Count) "stored $($case.Key)"
+        if($case.Key -eq 'expired'){Assert-ProbeResult ($report.checks[0].summary -match '24 小时') 'expiry displayed'}
+        if($case.Key -eq 'different profile'){Assert-ProbeResult ($report.checks[1].summary -match '不同') 'profile change displayed'}
     }
     foreach($bad in 'invalid',('['+$saved+']'),($saved+(' '*4097))){
         [IO.File]::WriteAllText($path,$bad)

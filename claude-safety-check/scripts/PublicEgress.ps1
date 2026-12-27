@@ -104,7 +104,10 @@ function Invoke-ClaudePublicEgress {
         $match=@($Report.checks|Where-Object id -eq $id)
         if($match.Count -ne 1 -or $match[0].status -ne 'pass' -or $match[0].automated -isnot [bool] -or -not $match[0].automated){return}
     }
-    if(@($Report.checks|Where-Object {$_.category -eq '网络链路' -and $_.status -in 'review','risk'}).Count){return}
+    # The probe pins its own loopback proxy. System routing differences still
+    # need review, but cannot redirect this request. Any risk remains blocking.
+    if(@($Report.checks|Where-Object {$_.category -eq '网络链路' -and ($_.status -eq 'risk' -or
+        ($_.status -eq 'review' -and $_.id -notin 'proxy-layers','proxy-bypass','ipv6-local'))}).Count){return}
     $held=$false;$mutex=$null
     try{
         $mutex=[Threading.Mutex]::new($false,'Local\ClaudeSafeDisconnectProbe')

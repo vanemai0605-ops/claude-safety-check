@@ -18,6 +18,9 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'FirefoxAudit.ps1')
 . (Join-Path $PSScriptRoot 'PublicEgress.ps1')
 . (Join-Path $PSScriptRoot 'BrowserNetwork.ps1')
+. (Join-Path $PSScriptRoot 'Recheck.ps1')
+. (Join-Path $PSScriptRoot 'LinkAudit.ps1')
+. (Join-Path $PSScriptRoot 'ProxyAudit.ps1')
 
 function Add-Check {
     param([string]$Id,[string]$Category,[string]$Title,[string]$Status,[string]$Summary,[object[]]$Evidence,[string]$Remediation,[bool]$Automated=$true,[bool]$Blocking=$false)
@@ -72,7 +75,7 @@ $expectedTz=$expectedDevice.timeZoneId
 $tzStatus=if($expectedTz){if($tz -eq $expectedTz){'pass'}else{'risk'}}else{'info'}
 $tzSummary=if($expectedTz){"当前 $tz；期望 $expectedTz"}else{"当前 $tz；未配置期望值"}
 if($presetError){$tzStatus='unknown';$tzSummary='无法读取本机预设，请重新核对。'}
-Add-Check 'timezone' '设备环境' '系统时区' $tzStatus $tzSummary @("TimeZoneId=$tz") '在配置文件中填写期望时区；不一致时先确认实际所在地和工作需求。'
+Add-Check 'timezone' '设备环境' '系统时区' $tzStatus $tzSummary @("TimeZoneId=$tz") '确认时区符合日常使用后，可点下方按钮保存对照值。不会修改系统时间。'
 
 $culture=[System.Globalization.CultureInfo]::CurrentCulture.Name
 $uiCulture=$device.Display
@@ -86,7 +89,7 @@ if($presetError){$langStatus='unknown';$langSummary='无法读取本机预设，
 if(-not $langList.Count){$langStatus='unknown';$langSummary='无法核对当前用户的 Windows 显示语言和区域格式。'}
 Add-Check 'language' '设备环境' '系统与界面语言' $langStatus $langSummary @($langList | ForEach-Object {"Language=$_"}) '核对系统语言、浏览器语言和键盘布局是否仍符合你的实际使用环境。'
 $clock=Get-ClaudeClockState
-Add-Check 'clock-sync' '设备环境' 'Windows 时间同步' $clock.Status $clock.Summary $clock.Evidence '若长时间没有成功记录，可在 Windows 日期和时间中核对同步状态。'
+Add-Check 'clock-sync' '设备环境' 'Windows 时间同步' $clock.Status $clock.Summary $clock.Evidence '打开 Windows 设置 → 时间和语言 → 日期和时间，查看上次成功同步的时间。'
 
 $keyboardEvidence=@()
 try{
@@ -117,22 +120,13 @@ $entryAdvice=if($shortcutValid){$entry.Reason}else{'请先核对入口文件和�
 Add-Check 'default-browser' '浏览器隔离' 'Claude 专用启动入口' $defaultStatus $defaultSummary @() $entryAdvice $true $true
 
 $guard=[pscustomobject]@{Readable=$false;Port=0;ProxyIssues=@();DnsIssues=@();WebRtcIssues=@();LocationIssues=@();DeviceIssues=@()}
-$session='unknown'
-if($profileValid){
-    $guard=Get-ClaudeFirefoxGuard $claudeSafePath
-    $session=Get-ClaudeFirefoxSession $claudeSafePath
-}
-
-
-$sessionStatus=if($session -in @('other','unknown')){'unknown'}else{'info'}
-$sessionSummary=switch($session){
-    'locked' {'专用目录处于锁定状态，不能据此判断当前标签页。'}
-    'other' {'只检测到其他火狐，请打开「Claude 安心使用」。'}
-    'idle' {'未检测到火狐运行，仅检查保存的配置。'}
-    default {'无法判断正在使用哪个 Firefox 配置。'}
-}
-Add-Check 'firefox-session' '浏览器隔离' '专用窗口' $sessionStatus $sessionSummary @() '在测试窗口按 Ctrl+L，输入 about:support。配置文件夹末尾应为 ClaudeSafe。'
-
+if($profileValid){$guard=Get-ClaudeFirefoxGuard $claudeSafePath}
+$links=Get-ClaudeLinkAudit -Entry $entry
+Add-Check 'firefox-session' '浏览器隔离' '专用窗口' $links.Running.Status $links.Running.Summary $links.Running.Evidence '在正在使用的窗口新开标签，输入 about:support，检查配置文件夹末尾是否为 ClaudeSafe。'
+Add-Check 'external-handler' '浏览器隔离' '点击外部链接会打开谁' $links.Handler.Status $links.Handler.Summary $links.Handler.Evidence '可以保留默认浏览器。登录时先打开「Claude 安心使用」，避免在普通窗口继续。'
+Add-Check 'firefox-default-profile' '浏览器隔离' 'Firefox 默认打开的配置' $links.DefaultProfile.Status $links.DefaultProfile.Summary $links.DefaultProfile.Evidence '默认配置和专用配置可以不同。请从桌面专用入口启动，并确认链接实际打开的位置。'
+Add-Check 'firefox-language' '设备环境' 'Firefox 网页语言' $links.Languages.Status $links.Languages.Summary $links.Languages.Evidence '只读保存的网页语言。按实际使用需要核对，浏览器和 Windows 的语言可以不同。'
+Add-Check 'external-link-test' '浏览器隔离' '实际打开链接的窗口' 'unknown' '先用无账号信息的本机链接试一次。邮件软件也可能用自己的浏览器。' @('这里只试普通 HTTP 链接，不能替代实际邮件或 HTTPS 验证。') '确认本机测试链接在专用 Firefox 中打开，且同一窗口的 about:support 配置目录末尾为 ClaudeSafe。' $false
 $webrtcStatus=if(-not $guard.Readable){'unknown'}elseif($guard.WebRtcIssues.Count){'review'}else{'pass'}
 $webrtcSummary=if($webrtcStatus -eq 'pass'){'ClaudeSafe 配置要求关闭网页 WebRTC 连接。'}else{'无法确认 ClaudeSafe 禁用了 WebRTC，或两份设置有冲突。'}
 Add-Check 'webrtc' '浏览器隔离' 'Firefox WebRTC 配置' $webrtcStatus $webrtcSummary $guard.WebRtcIssues '用专用火狐打开随附的 assets/firefox/check.html，在当前窗口检查网页能否使用 WebRTC。'
@@ -160,24 +154,16 @@ $dnsGuardSummary=switch($dnsGuardStatus){
     default {'未读到完整的 ClaudeSafe 配置，无法判断。'}
 }
 Add-Check 'firefox-dns-guard' '网络链路' 'DNS 断线保护配置' $dnsGuardStatus $dnsGuardSummary $dnsGuardEvidence '仅约束专用火狐。保留数字回环代理，核对 DNS 禁用及预取设置，再单独验证 DigiLink 的解析路径。'
-Add-Check 'dns-disconnect-test' '网络链路' 'DNS 断线实测' 'unknown' '本机检查不会中断 DigiLink，也无法凭网页打不开判断 DNS 是否发出。' @('配置、代理上游和断线实测分开判断') '用新的测试域名核对断线时的解析记录，确认没有从非预期路径发出查询后再勾选。' $false
-
-# Preserve only the type/presence of settings in reports. Raw values remain local
-# in this process and are never interpolated into UI, logs or error messages.
+Add-Check 'dns-disconnect-test' '网络链路' 'DNS 断线实测' 'unknown' '还没有可用的断线记录。网页打不开，也要另查 DNS 有没有发出。' @('只核对本机的测试域名，不代表代理端的解析过程。') '保存工作、关闭 Claude 后点「断线实测」，按提示操作。'
 $inet=$null; $winHttp=''; $proxyVariables=@{}
 try{$inet=Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction Stop}catch{}
-try{
-    $netsh=Join-Path ([Environment]::SystemDirectory) 'netsh.exe'
-    $text=(& $netsh winhttp show proxy 2>$null | Out-String).Trim()
-    if($LASTEXITCODE -eq 0){$winHttp=$text}
-}catch{}
+try{$winHttp=Read-ClaudeLocalStatus -Kind proxy}catch{}
 foreach($n in 'HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY'){
     $proxyVariables[$n]=[Environment]::GetEnvironmentVariable($n,'Process')
 }
-$proxyEvidence=@(Get-ClaudeProxyInventory $inet $winHttp $proxyVariables)
-$proxyStatus=if($inet -and $winHttp){'info'}else{'unknown'}
-Add-Check 'proxy-layers' '网络链路' '代理来源' $proxyStatus '只记录 Windows、PAC、WinHTTP 与环境变量的配置情况。' $proxyEvidence '检查遗留代理或自动配置文件。报告不展示代理服务器、凭据、跳过列表或 PAC 地址。'
-
+$proxyAudit=Get-ClaudeProxyAudit -Settings $inet -WinHttp $winHttp -Port $proxyPort -Variables $proxyVariables
+Add-Check 'proxy-layers' '网络链路' '代理设置是否冲突' $proxyAudit.Layers.Status $proxyAudit.Layers.Summary $proxyAudit.Layers.Evidence '核对系统代理、自动脚本和其他程序的代理设置。专用火狐的代理另查。'
+Add-Check 'proxy-bypass' '网络链路' '哪些地址可能不经过代理' $proxyAudit.Bypass.Status $proxyAudit.Bypass.Summary $proxyAudit.Bypass.Evidence '在 Windows 设置 → 网络和 Internet → 代理中核对例外。先确认是否由客户端自动维护，不要直接清空。'
 $tcp=@();$tcpRead=$false
 try{$tcp=@(Get-NetTCPConnection -ErrorAction Stop);$tcpRead=$true}catch{}
 $listener=$null; $listenerStatus='unknown';$listenerEvidence=@()
@@ -200,9 +186,10 @@ try{
 $dnsStatus=if($dnsEvidence.Count){'info'}else{'unknown'}
 Add-Check 'dns' '网络链路' '系统 DNS' $dnsStatus '仅盘点网卡解析器数量。' $dnsEvidence '网卡列表不能证明域名实际由谁解析。'
 
-$ipRows=@();$ipEvidence=@()
+$ipRows=@();$ipEvidence=@();$ipRead=$false
 try{
     $ipRows=@(Get-NetIPAddress -AddressFamily IPv4,IPv6 -ErrorAction Stop | Where-Object {$_.AddressState -eq 'Preferred' -and $_.IPAddress -notmatch '^(127\.|::1|fe80:)'} | Sort-Object InterfaceIndex,IPAddress)
+    $ipRead=$true
     $ipEvidence=@($ipRows | ForEach-Object {"接口 #$($_.InterfaceIndex) · $($_.AddressFamily)"} | Sort-Object -Unique)
 }catch{}
 $ipStatus=if($ipEvidence.Count){'info'}else{'unknown'}
@@ -213,15 +200,18 @@ foreach($id in $script:networkLabels.Keys){
     Add-Check $id '网络链路' $script:networkLabels[$id] 'unknown' '本轮未进行此项联网检测。' @() $tip
 }
 
-$routeRows=@();$routeEvidence=@();$networks=@()
+$routeRows=@();$routeEvidence=@();$networks=@();$routeRead=$false
 try{
     $routeRows=@(Get-NetRoute -ErrorAction Stop | Where-Object {$_.DestinationPrefix -in '0.0.0.0/0','::/0'} | Sort-Object InterfaceIndex,DestinationPrefix,NextHop)
+    $routeRead=$true
     $routeEvidence=@($routeRows|ForEach-Object {"接口 #$($_.InterfaceIndex) · $($_.AddressFamily) · 跃点 $($_.RouteMetric)"})
 }catch{}
 try{$networks=@(Get-NetConnectionProfile -ErrorAction Stop | Sort-Object InterfaceIndex)}catch{}
 $routeStatus=if($routeEvidence.Count){'info'}else{'unknown'}
 Add-Check 'default-routes' '网络链路' '默认路由' $routeStatus '盘点 IPv4 与 IPv6 默认路由，不主动发包。' $routeEvidence '核实当前接口是否符合预期。'
 
+$ipv6=Get-ClaudeIpv6State -Addresses $ipRows -Routes $routeRows -AddressRead $ipRead -RouteRead $routeRead
+Add-Check 'ipv6-local' '网络链路' '电脑有没有 IPv6 通路' $ipv6.Status $ipv6.Summary $ipv6.Evidence '这里只看电脑。要核对代理的 IPv6 出口，选择「Firefox 深度检测」。'
 $related=@();$processRead=$false
 try{$related=@(Get-Process -ErrorAction Stop | Where-Object {$_.ProcessName -in 'firefox','claude','claude-code'});$processRead=$true}catch{}
 $processEvidence=@($related | Group-Object ProcessName|ForEach-Object {"$($_.Name) · $($_.Count) 个进程"})
@@ -273,16 +263,10 @@ Add-Check 'firewall-coverage' '网络链路' '程序防火墙配置' $firewallSt
 $winFirewall=Get-ClaudeFirewallState
 Add-Check 'windows-firewall' '网络链路' 'Windows 防火墙开关' $winFirewall.Status $winFirewall.Summary $winFirewall.Evidence '核对 Windows 防火墙服务和三类网络的有效策略。' $true $true
 Add-Check 'firewall-5157' '网络链路' '拦截事件 5157' $blockStatus $blockSummary $blockEvidence '拦截记录只证明对应的连接被阻止，无记录也可能是程序没有尝试直连。'
-Add-Check 'kill-switch' '网络链路' '断线保护实测' 'unknown' '没有与当前环境匹配的有效实测记录。日常复查不会断开网络。' @() '保存工作并关闭 Claude，单独运行断线测试，确认普通网页在断开后不可访问、恢复后可访问。' $false
-
-
-$locValue=$null
-try{$locValue=(Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location' -ErrorAction Stop).Value}catch{}
-if($locValue -isnot [string] -or $locValue -notin 'Allow','Deny','Prompt'){$locValue=$null}
-$locStatus=if($locValue -eq 'Deny'){'pass'}elseif($locValue -eq 'Allow'){'info'}else{'unknown'}
-$locSummary=if($locValue){"当前用户设置：$locValue"}else{'未读取到明确设置'}
-Add-Check 'windows-location' '定位权限' 'Windows 定位权限' $locStatus $locSummary @("ConsentStore=$locValue") '按实际需要管理系统定位；权限开放不等于功能被调用。'
-
+Add-Check 'kill-switch' '网络链路' 'DigiLink 端口关闭实测' 'unknown' '还没有可用的断线记录。自动复查不会替你断网。' @('另有一项专门检查端口仍开着的情况。') '保存工作、关闭 Claude 后点「断线实测」，按提示完成连接、断开和恢复。'
+Add-Check 'upstream-loss-test' '网络链路' 'DigiLink 还开着但线路断了' 'unknown' '客户端还在，线路却断了。这种情况需要另外验证。无法重现就先留灰。' @('请先关闭 Claude。要能独立确认上游中断，电脑仍能联网，且 DigiLink 本机端口一直开着。') '已验证上述情况。专用火狐能打开普通测试页，线路断时打不开新网页，恢复后又能打开。' $false
+$location=Get-ClaudeLocationAudit
+Add-Check 'windows-location' '定位权限' 'Windows 定位权限' $location.Status $location.Summary $location.Evidence '在 Windows 设置 → 隐私和安全性 → 位置中核对。关闭系统定位后，网站仍可按 IP 估算大致地区。'
 foreach($item in @(
     @{Id='firefox-location';Title='Firefox 网页定位';Issues=$guard.LocationIssues;Details='定位开关与默认拒绝设置'},
     @{Id='firefox-devices';Title='摄像头、麦克风与通知';Issues=$guard.DeviceIssues;Details='默认拒绝请求的设置'}
@@ -310,10 +294,9 @@ $activityEvidence=@($activity.Counts.GetEnumerator() | Sort-Object Name | ForEac
 $activityStatus=if(-not $claudePresent){'na'}elseif($activity.Partial){'unknown'}elseif($activityEvidence.Count){'info'}else{'unknown'}
 if($activity.Partial){$activityEvidence+='记录过大、格式异常或超过读取时限，统计不完整。'}
 Add-Check 'claude-activity' 'Claude Code' '近期工具活动摘要' $activityStatus "本机解析最近 $lookback 天的助手工具调用记录，仅显示分类计数。" $activityEvidence '计数不代表具体数据已传输。核对权限和当前任务，不要分享日志原文。'
-Add-Check 'connectors' '第三方内容' '连接器、插件与外部 API' 'unknown' '离线无法枚举所有云端授权及其实际使用情况。' @() '核对连接器权限与实际任务，移除不需要的授权。账号或授权改变后请重新核对。' $false
-
-# Context binds confirmations to this user, launcher profile and the policy generation.
-# Never include credentials, account details, proxy URLs or access tokens in a key.
+Add-Check 'connectors' '第三方内容' '连接器和云端授权' 'unknown' '安心灯不会登录账号查看授权。' @() '已核对 Claude 中连接的服务和权限范围，只保留需要的授权，或未使用连接器。' $false
+Add-Check 'plugin-access' '第三方内容' '插件和外部工具' 'unknown' '本机无法确认所有外部工具能读取哪些内容。' @() '已核对插件和外部工具的来源、可读文件和执行权限，或未使用这些工具。' $false
+Add-Check 'external-content' '第三方内容' '分享给第三方的内容' 'unknown' '安心灯不会读取对话、附件或密钥。' @() '已确认要分享的资料可以外发，已移除密码、密钥和无关个人信息，或没有对外分享。' $false
 $profileId=Get-ClaudeContextHash @('profile-v3',$env:USERPROFILE,$claudeSafePath,$shortcutExe)
 $listenerPid=0; $listenerTime=''; $userStamp='';$firefoxStamp='';$proxyStamp=''
 if($profileValid -and $shortcutValid){
@@ -325,20 +308,33 @@ if($listenerStatus -eq 'pass'){
     try{$listenerTime=(Get-Process -Id $listenerPid -ErrorAction Stop).StartTime.ToUniversalTime().Ticks}catch{}
     $proxyStamp=Get-ClaudeFileStamp $listener.Path
 }
-$parts=@($userStamp,$firefoxStamp,$proxyStamp,$proxyPort,$listenerPid,$listenerTime,$firewallStatus,$inet.ProxyEnable,$tz,$uiCulture)
+$clientStamp=''
+if($proxyStamp){$clientStamp=Get-ClaudeFileStamp (Join-Path ([IO.Path]::GetDirectoryName($listener.Path)) 'Digilink.exe')}
+$versions=Get-ClaudeVersionSnapshot -FirefoxStamp $firefoxStamp -CoreStamp $proxyStamp -ClientStamp $clientStamp -ReadOnly:([bool]$ConfigPath)
+Add-Check 'update-baseline' '设备环境' '系统和程序更新提醒' $versions.Status $versions.Summary $versions.Evidence '升级或重装后，复查专用入口、端口和防火墙，再按需重做断线实测。'
+$parts=@($userStamp,$firefoxStamp,$proxyStamp,$proxyPort,$firewallStatus,$winFirewall.Status,$proxyAudit.Binding,$versions.Binding,$tz,$uiCulture)
 $parts+=@($networks | ForEach-Object {"$($_.InterfaceIndex)|$($_.Name)|$($_.NetworkCategory)"})
 $parts+=@($dnsRows|ForEach-Object {"$($_.InterfaceIndex)|$($_.AddressFamily)|$($_.ServerAddresses -join ',')"})
 $parts+=@($ipRows|ForEach-Object {"$($_.InterfaceIndex)|$($_.IPAddress)"})
 $parts+=@($routeRows|ForEach-Object {"$($_.InterfaceIndex)|$($_.DestinationPrefix)|$($_.NextHop)|$($_.RouteMetric)"})
 $parts+=@($runtime.RuleNames|Sort-Object)
-$complete=[bool]($uiCulture -and $profileValid -and $shortcutValid -and $proxyStamp -and $firefoxStamp -and $userStamp -and $listenerTime -and
+# During a deliberate DigiLink restart only the listener process may change.
+$stableBinding=Get-ClaudeContextHash (@('probe-v2',$profileId)+$parts)
+$parts+=@($listenerPid,$listenerTime)
+$complete=[bool]($winFirewall.Status -eq 'pass' -and $versions.Binding -and $proxyAudit.Binding -and $uiCulture -and $profileValid -and $shortcutValid -and $proxyStamp -and $firefoxStamp -and $userStamp -and $listenerTime -and
     $networks.Count -and $routeRows.Count -and $dnsRows.Count -and $ipRows.Count -and $dnsGuardStatus -eq 'pass' -and
     $webrtcStatus -eq 'pass' -and $connection.Status -eq 'info' -and $listenerStatus -eq 'pass' -and
     ($firewallStatus -eq 'pass' -or (-not $required -and $runtime.Status -eq 'absent')))
 $key=Get-ClaudeNetworkKey -ProfileId $profileId -Parts $parts -Complete $complete
 foreach($c in $script:Checks){
     if($c.id -in 'firefox-proxy-guard','webrtc','firefox-dns-guard'){$c.blocking=$true}
-    if($c.automated -and $c.id -notin $script:networkLabels.Keys){continue}
+    if($c.id -eq 'external-link-test'){
+        if($links.Binding -cmatch '^[a-f0-9]{64}$' -and $userStamp -and $firefoxStamp -and $profileValid){
+            $c.confirmationKey=Get-ClaudeContextHash @('link-v1',$profileId,$links.Binding,$userStamp,$firefoxStamp)
+        }
+        continue
+    }
+    if($c.automated -and $c.id -notin $script:networkLabels.Keys -and $c.id -notin 'kill-switch','dns-disconnect-test'){continue}
     if($c.category -eq '网络链路'){
         if($key){$c.confirmationKey=Get-ClaudeContextHash @($key,$c.id)}
     }else{$c.confirmationKey=Get-ClaudeContextHash @($profileId,$c.id)}
@@ -346,7 +342,7 @@ foreach($c in $script:Checks){
 $report=[pscustomobject][ordered]@{
     schemaVersion=3; generatedAt=(Get-Date).ToString('o');profileId=$profileId
     proxyPort=[int]$proxyPort;listenerPid=$listenerPid
-    probeBinding=(Get-ClaudeContextHash (@($profileId,$userStamp,$firefoxStamp,$proxyStamp,$proxyPort,$firewallStatus)+@($runtime.RuleNames|Sort-Object)))
+    probeBinding=$stableBinding
     mode='offline-local';overall=$null;readiness=$null;counts=$null;checks=$script:Checks.ToArray()
     disclaimer='只涵盖列出的检查范围，不能保证账号安全或网络始终走同一路径。'
 }

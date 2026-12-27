@@ -1,6 +1,6 @@
 # Claude 安心检查
 
-Windows 版 · v1.3.0 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [七类检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
+Windows 版 · v1.4.0 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [七类检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
 
 把 Claude 网页版的 **专用 Firefox 入口** 与 **七灯悬浮窗** 装在同一台电脑上。日常复查默认离线。公网出口查询、真实断线测试和防火墙变更均按需单独开启。项目由社区维护，无法预测账号处理结果。
 
@@ -43,7 +43,12 @@ Set-Location -LiteralPath (Join-Path $root 'skills\claude-safety-check')
 
 ## 新增检查在哪里
 
-悬浮窗仍保留七个灯。点灯进入详情，查看新增的 12 项检查和多站点出口对比。
+点悬浮窗上的灯查看详情。第一次用，点完整界面上方的「使用前后」。灰灯会说明还缺什么，红灯会提示先看哪一项。
+
+- **外部链接**打开「浏览器隔离 → 实际打开链接的窗口 → 打开本机测试链接」。如果跳到其他浏览器，请关掉测试页，从「Claude 安心使用」进入。普通链接、邮箱和登录窗口可能各有打开方式。
+- **电脑定位**先看设备总开关，再看当前用户和桌面应用。关闭总开关后，仍能看到下面保留的权限。
+- **代理例外**查看哪些规则的范围可能过宽。发现例外时先核对来源，不能凭例外表认定流量已经外泄。
+- **更新提醒**Windows、Firefox 或 DigiLink 变化后，检查本地保护并按需重做断线实测。
 
 - **设备环境**查看上次校时记录。在「系统时区」下点「用当前语言和时区作预设」可保存比较标准，不会更改 Windows 设置。
 - **浏览器隔离和隐私权限**查看 Firefox 当前版本的保护、扩展代理权限、已保存的站点定位许可和 WebRTC 运行结果。离线复查可能短暂启动隐藏的临时 Firefox，仅使用本机回环测试。运行测试需 Codex 配套的 Python 3.10 或以上版本。
@@ -61,7 +66,8 @@ Set-Location -LiteralPath (Join-Path $root 'skills\claude-safety-check')
 - 完整界面可开启紧凑模式、查看最近 30 次灯色变化，或逐项撤销人工确认。默认 60 秒复查一次，检查失败或超过 3 分钟没有新结果时清除旧结论。
 - 监听检查约每 2 秒核对一次本机代理端口和进程。掉线时提醒，恢复后重新采集。它无法识别全部上游故障，不会强制关闭正在工作的 Firefox。
 - 需要程序级限制时先读[防火墙预演、验收和回退](claude-safety-check/references/AUDIT-GUIDE.md)。同一 Firefox 程序路径的所有窗口都会受影响。桌面版和命令行需单独评估。
-- **断线实测**需已通过的 Firefox 防火墙检查、普通用户会话、带 tkinter 的 Python 3.10 或以上版本。优先使用本机 Codex 配套 Python。无配套运行时可在命令行用 `-PythonPath` 指定完整路径。`.\scripts\Test-ClaudeSafeDisconnect.ps1 -Preview` 只做预检。实际测试由用户启动，临时管理员采样器会收集系统级 DNS 和网络事件，独立 Firefox 会访问示例域名。请先保存工作并关闭 Claude 页面。
+- **断线实测**只验证本机代理端口关闭的情况。若 DigiLink 仍开着但线路中断，请单独核对，无法重现就留灰。网页和 DNS 结果均由独立测试判断，无法靠勾选通过。
+- 运行断线实测需已通过的 Firefox 防火墙检查、普通用户会话、带 tkinter 的 Python 3.10 或以上版本。优先使用本机 Codex 配套 Python。无配套运行时可在命令行用 `-PythonPath` 指定完整路径。`.\scripts\Test-ClaudeSafeDisconnect.ps1 -Preview` 只做预检。实际测试由用户启动，临时管理员采样器会收集系统级 DNS 和网络事件，独立 Firefox 会访问示例域名。请先保存工作并关闭 Claude 页面。
 - [适用边界](claude-safety-check/references/THREAT-MODEL.md)介绍了回环代理、上游解析、手动确认和真实流量的区别。
 
 ## 回退一个版本
