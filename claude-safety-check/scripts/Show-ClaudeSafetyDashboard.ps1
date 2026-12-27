@@ -516,6 +516,7 @@ $script:nextSteps=@{
 }
 
 function Get-ActionHint($check){
+    if($check.id -eq 'windows-location' -and -not $check.automated){return '核对「定位服务」总开关，已关闭可在详情勾选。'}
     if($check.id -in $script:onlineRows){
         if($check.status -in 'risk','review'){
             if($check.id -eq 'dns-egress'){return '核对 DNS 解析器及其地区，差异本身不能证明泄漏。'}
@@ -588,6 +589,9 @@ function Add-DetailCard($panel,$check){
     $heading=New-Object Windows.Controls.TextBlock; $heading.Text="$label · $($check.title)"; $heading.FontSize=16; $heading.FontWeight='SemiBold'; $heading.Foreground=Get-Brush $colors[$check.status]; $heading.TextWrapping='Wrap'; $body.Children.Add($heading)|Out-Null
     $desc=New-Object Windows.Controls.TextBlock; $desc.Text=$check.summary; $desc.TextWrapping='Wrap'; $desc.Margin='0,4,0,3'; $desc.Foreground=Get-Brush '#D7DCE3'; $body.Children.Add($desc)|Out-Null
     if($check.status -eq 'unknown'){$desc.Text=Get-UnverifiedReason $check}
+    if($check.id -eq 'windows-location' -and -not $check.automated -and $check.status -eq 'pass'){
+        $desc.Text='你已确认 Windows「定位服务」总开关为关。其他应用和网站权限单独检查。'
+    }
     if($check.id -eq 'webrtc-runtime'){
         $desc.Text+="`n本地 WebRTC 运行检查使用临时隔离的 Firefox 加载专用设置，不使用已登录的窗口。"
     }
@@ -607,6 +611,9 @@ function Add-DetailCard($panel,$check){
         $tip.Foreground=Get-Brush '#BDDAFF'
         if($check.remediation -and $check.remediation -ne (Get-ActionHint $check)){$tip.ToolTip=$check.remediation}
     }
+    if($check.id -eq 'windows-location' -and -not $check.automated){
+        $tip.Text=if($check.status -eq 'pass'){'如果重新开启了定位服务，请取消勾选。'}else{$check.remediation}
+    }
     if($check.id -eq 'public-egress'){Add-EgressControls $body}
     if($check.id -eq 'timezone'){Add-DevicePresetControls $body}
     if($script:latestReport.chatOnly -and $check.status -eq 'na'){
@@ -621,6 +628,7 @@ function Add-DetailCard($panel,$check){
     if(-not $check.automated){
         $confirm=New-Object Windows.Controls.CheckBox; $confirm.IsChecked=($check.status -eq 'pass'); $confirm.Margin='0,10,0,0'; $confirm.Foreground=Get-Brush '#D7DCE3'
         $confirmText=New-Object Windows.Controls.TextBlock; $confirmText.Text="我已人工核对并确认：$($check.remediation)"; $confirmText.TextWrapping='Wrap'; $confirm.Content=$confirmText
+        if($check.id -eq 'windows-location'){$confirmText.Text='我已在 Windows 设置中确认「定位服务」总开关为关'}
         $eligible=Test-ClaudeConfirmationEligible $script:latestReport $check
         $confirm.IsEnabled=$eligible -and -not $script:auditRunning
         $confirm.Tag=$check
@@ -667,7 +675,7 @@ function Update-DetailPanel {
     }
     if(-not $script:latestReport){return}
     $items=@($script:latestReport.checks | Where-Object category -eq $script:detailCategory)
-    foreach($item in @($items | Sort-Object @{Expression={if($_.id -in 'public-egress','timezone'){-1}else{switch($_.status){'risk'{0};'review'{1};'unknown'{2};'pass'{3};'info'{4};default{5}}}}})){Add-DetailCard $script:detailPanel $item}
+    foreach($item in @($items | Sort-Object @{Expression={if($_.id -in 'public-egress','timezone'){-1}elseif($_.id -eq 'windows-location' -and -not $_.automated){1.5}else{switch($_.status){'risk'{0};'review'{1};'unknown'{2};'pass'{3};'info'{4};default{5}}}}})){Add-DetailCard $script:detailPanel $item}
 }
 
 function Show-CategoryDetails([string]$category){
@@ -1323,6 +1331,30 @@ if($SelfTest){
             }
         })
         $script:latestReport=[pscustomobject]@{chatOnly=$true;checks=$testRows;generatedAt=(Get-Date).ToString('o')}
+        # Exercise both checkbox directions in memory, never using real confirmations.
+        $script:latestReport|Add-Member -NotePropertyName profileId -NotePropertyValue ('1'*64)
+        $locationBackup=$testRows[4]
+        $testRows[4]=[pscustomobject]@{id='windows-location';category='定位权限';title='Windows 定位权限';automated=$false
+            summary='请核对';remediation='检查定位服务';status='unknown';blocking=$false;confirmationKey='2'*64;evidence=@()}
+        $script:detailCategory='定位权限'
+        Sync-ClaudeSafetyConfirmations $script:latestReport $script:manualState
+        Update-AllViews
+        foreach($checked in $true,$false){
+            $box=$script:detailPanel.Children[0].Child.Children | Where-Object {$_ -is [Windows.Controls.CheckBox]}
+            if(-not $box -or -not $box.IsEnabled -or $box.IsChecked -eq $checked -or $box.Content.Text -notmatch '总开关为关'){
+                throw 'Missing or incorrect location checkbox'
+            }
+            $box.IsChecked=$checked
+            $box.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+            if($script:latestReport.counts.confirmed -ne [int]$checked -or
+               ($testRows[4].status -eq 'pass') -ne $checked -or
+               ($script:detailPanel.Children[0].Child.Children[0].Text -match '^人工确认') -ne $checked){
+                throw 'Location confirmation did not update the details'
+            }
+        }
+        'PASS manual location confirmation and revocation in chat mode'
+        $script:detailCategory='网络链路'
+        $testRows[4]=$locationBackup
         Update-ClaudeSafetyReport $script:latestReport
         Update-AllViews
         $titleRow.Measure([Windows.Size]::new(690,[double]::PositiveInfinity))

@@ -23,6 +23,7 @@ $script:location=@{device='Deny';user='Allow';desktop='Allow'}
 $script:access='DeniedBySystem'
 $l=Get-ClaudeLocationAudit
 Assert-ProxyAudit ($l.Status -eq 'pass' -and $l.Summary -match '拒绝' -and $l.Evidence.Count -eq 3) 'device deny corroborated by access check'
+Assert-ProxyAudit (-not $l.Manual -and -not $l.Binding) 'verified denial stays automatic'
 $script:location.user='throw'
 Assert-ProxyAudit ((Get-ClaudeLocationAudit).Status -eq 'pass') 'device deny plus system denial, independent of child'
 $script:location.device='Allow'
@@ -30,13 +31,22 @@ $script:access='Allowed'
 Assert-ProxyAudit ((Get-ClaudeLocationAudit).Status -eq 'unknown') 'missing child does not pass when enabled'
 $script:location.user='Allow'
 Assert-ProxyAudit ((Get-ClaudeLocationAudit).Status -eq 'review') 'all permissions corroborated'
+Assert-ProxyAudit (-not (Get-ClaudeLocationAudit).Manual) 'confirmed access cannot be overridden'
 foreach($item in 'DeniedBySystem','DeniedByUser','Unspecified','Unknown','throw','fixtureSecret',@('Allowed','DeniedByUser')){
     $script:access=$item
     $l=Get-ClaudeLocationAudit
+    Assert-ProxyAudit ($l.Manual -and $l.Binding -cmatch '\A[0-9a-f]{64}\z') 'manual switch check available with no grant'
     Assert-ProxyAudit ($l.Status -eq 'unknown' -and $l.Summary -notmatch '已开启' -and ($l|ConvertTo-Json) -notmatch 'fixtureSecret') "saved Allow cannot overrule missing or denied access $item"
 }
-$script:access='Allowed'
+$script:access='DeniedBySystem'
+$first=(Get-ClaudeLocationAudit).Binding
+$script:access='DeniedByUser'
+Assert-ProxyAudit ($first -cne (Get-ClaudeLocationAudit).Binding) 'effective permission change expires confirmation'
+$script:access='DeniedBySystem'
 $script:location.desktop='Deny'
+Assert-ProxyAudit ($first -cne (Get-ClaudeLocationAudit).Binding) 'saved permission change expires confirmation'
+$script:access='Allowed'
+Assert-ProxyAudit (-not (Get-ClaudeLocationAudit).Manual) 'ambiguous grant cannot be confirmed as off'
 Assert-ProxyAudit ((Get-ClaudeLocationAudit).Status -eq 'unknown') 'contradictory desktop record'
 $script:location.device='Deny'
 Assert-ProxyAudit ((Get-ClaudeLocationAudit).Status -eq 'unknown') 'allowed process contradicts saved device deny'

@@ -18,6 +18,25 @@ $path=Join-Path $dir 'current.json'
 $uiPath=Join-Path $dir 'light.json'
 $now=1700000000
 try{
+    $loc=New-SafetyFixture 'windows-location'
+    $state=New-ClaudeConfirmationState
+    Sync-ClaudeSafetyConfirmations $loc $state $now
+    Set-ClaudeSafetyConfirmation $loc $state $loc.checks[1] $true $now
+    Save-ClaudeConfirmationState $path $state
+    $state=Read-ClaudeConfirmationState $path
+    $loc=New-SafetyFixture 'windows-location'
+    Sync-ClaudeSafetyConfirmations $loc $state ($now+2591999)
+    Assert-SafetyState ($loc.counts.confirmed -eq 1 -and $loc.counts.pass -eq 1 -and (Get-LampStatus $loc.checks) -eq 'pass') 'confirmed location survives restart but stays distinct'
+    $loc.checks[0].status='review'
+    Assert-SafetyState ((Get-LampStatus $loc.checks) -eq 'risk') 'manual switch check does not mask Firefox findings'
+    Sync-ClaudeSafetyConfirmations $loc $state ($now+2592000)
+    Assert-SafetyState ($loc.counts.confirmed -eq 0 -and $state.entries.Count -eq 0) 'location expires after thirty days'
+    $loc=New-SafetyFixture 'windows-location'
+    Set-ClaudeSafetyConfirmation $loc $state $loc.checks[1] $true $now
+    $loc.checks[1].confirmationKey='3'*64
+    Sync-ClaudeSafetyConfirmations $loc $state ($now+1)
+    Assert-SafetyState ($loc.counts.confirmed -eq 0 -and $state.entries.Count -eq 0) 'new location state removes manual record'
+    [IO.File]::Delete($path)
     $report=New-SafetyFixture
     $s=Read-ClaudeConfirmationState $path
     Sync-ClaudeSafetyConfirmations $report $s $now

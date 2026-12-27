@@ -1,6 +1,6 @@
 # Claude 安心检查
 
-Windows 版 · v1.6.1 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
+Windows 版 · v1.6.3 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
 
 把 Claude 网页版的 **专用 Firefox 入口** 与 **安心灯悬浮窗** 装在同一台电脑上。安心灯首次安装默认只自动检查本机。可开启每 5 分钟联网检测，安心灯会记住选择。断线实测和防火墙变更需单独操作。项目由社区维护，无法预测账号处理结果。
 
@@ -69,7 +69,7 @@ Set-Location -LiteralPath (Join-Path $root 'skills\claude-safety-check')
 点悬浮窗上的灯查看详情。第一次用，点完整界面上方的「使用前后」。灰灯会说明还缺什么，红灯会提示先看哪一项。
 
 - **外部链接**打开「浏览器隔离 → 实际打开链接的窗口 → 打开本机测试链接」。如果跳到其他浏览器，请关掉测试页，从「Claude 安心使用」进入。普通链接、邮箱和登录窗口可能各有打开方式。
-- **电脑定位**查看 Windows 当前授予检查程序的权限和保存记录。记录显示允许、实际访问被拒时保留灰色。请看系统「位置」页面第一项，显示「关」就不用再关一次。
+- **电脑定位**若安心灯无法判断且未发现检查程序可访问定位，先看 Windows「设置 → 隐私和安全性 → 位置」。确认第一项显示「关」，再到「隐私权限 → Windows 定位权限」勾选“我已在 Windows 设置中确认「定位服务」总开关为关”。可随时取消，最长保留 30 天。定位权限检测结果变化或更换专用配置后需重新核对。勾选不会更改定位设置，也不影响其他检查。
 - **代理例外**查看哪些规则的范围可能过宽。发现例外时先核对来源，不能凭例外表认定流量已经外泄。
 - **更新提醒**Windows、Firefox 或 DigiLink 变化后，检查本地保护并按需重做断线实测。
 

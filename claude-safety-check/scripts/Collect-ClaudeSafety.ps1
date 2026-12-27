@@ -284,7 +284,9 @@ Add-Check 'firewall-5157' '网络链路' '拦截事件 5157' $blockStatus $block
 Add-Check 'kill-switch' '网络链路' 'DigiLink 端口关闭实测' 'unknown' '还没有可用的断线记录。自动复查不会替你断网。' @('另有一项专门检查端口仍开着的情况。') '保存工作、关闭 Claude 后点「断线实测」，按提示完成连接、断开和恢复。'
 Add-Check 'upstream-loss-test' '网络链路' 'DigiLink 还开着但线路断了' 'unknown' '客户端还在，线路却断了。这种情况需要另外验证。无法重现就先留灰。' @('请先关闭 Claude。要能独立确认上游中断，电脑仍能联网，且 DigiLink 本机端口一直开着。') '已验证上述情况。专用火狐能打开普通测试页，线路断时打不开新网页，恢复后又能打开。' $false
 $location=Get-ClaudeLocationAudit
-Add-Check 'windows-location' '定位权限' 'Windows 定位权限' $location.Status $location.Summary $location.Evidence '看「设置 → 隐私和安全性 → 位置」中第一项「定位服务」。保存的允许记录不能证明总开关已打开。'
+$locationHint=if($location.Manual){'打开 Windows 设置 → 隐私和安全性 → 位置，确认第一项「定位服务」为关，再勾选下方确认框。'}
+    else{'看「设置 → 隐私和安全性 → 位置」中第一项「定位服务」。保存的允许记录不能证明总开关已打开。'}
+Add-Check 'windows-location' '定位权限' 'Windows 定位权限' $location.Status $location.Summary $location.Evidence $locationHint (-not $location.Manual)
 foreach($item in @(
     @{Id='firefox-location';Title='Firefox 网页定位';Issues=$guard.LocationIssues;Details='定位开关与默认拒绝设置'},
     @{Id='firefox-devices';Title='摄像头、麦克风与通知';Issues=$guard.DeviceIssues;Details='默认拒绝请求的设置'}
@@ -363,6 +365,12 @@ $key=Get-ClaudeNetworkKey -ProfileId $profileId -Parts $parts -Complete $complet
 foreach($c in $script:Checks){
     if($c.id -in 'firefox-proxy-guard','webrtc','firefox-dns-guard'){$c.blocking=$true}
     if($c.status -eq 'na'){continue}
+    if($c.id -eq 'windows-location'){
+        if($location.Manual -and $location.Binding -cmatch '\A[a-f0-9]{64}\z'){
+            $c.confirmationKey=Get-ClaudeContextHash @('location-switch-v1',$profileId,$location.Binding)
+        }
+        continue
+    }
     if($c.id -eq 'external-link-test'){
         if($links.Binding -cmatch '^[a-f0-9]{64}$' -and $userStamp -and $firefoxStamp -and $profileValid){
             $c.confirmationKey=Get-ClaudeContextHash @('link-v1',$profileId,$links.Binding,$userStamp,$firefoxStamp)

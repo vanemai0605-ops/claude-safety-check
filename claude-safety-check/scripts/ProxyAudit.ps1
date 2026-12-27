@@ -68,14 +68,18 @@ function Get-ClaudeLocationAudit {
         $status='pass'
         $summary='设备记录为拒绝，Windows 也拒绝了检查程序的定位访问。'
     }elseif($access -in 'DeniedBySystem','DeniedByUser'){
-        $summary='Windows 已拒绝检查程序定位。无法据此确认总开关，若设置显示「关」就不用操作。'
+        $summary='Windows 已拒绝检查程序定位，仍需你核对「定位服务」总开关。'
     }elseif($access -eq 'Allowed' -and $states[0] -eq 'Allow' -and $states[1] -eq 'Allow' -and $states[2] -eq 'Allow'){
         $status='review'
         $summary='检查程序有定位权限。若希望关闭，请核对系统开关。未读取位置。'
     }elseif($access -eq 'Allowed'){
         $summary='检查程序可以访问定位，保存的权限记录不一致或不完整。请核对系统设置。'
     }
-    return [pscustomobject]@{Status=$status;Summary=$summary;Evidence=$evidence}
+    # Only the unresolved master switch can be attested. An observed grant
+    # still needs investigation even if the saved settings disagree.
+    $manual=($status -eq 'unknown' -and $access -ne 'Allowed')
+    $binding=if($manual){Get-ClaudeContextHash (@('location-v1',$access)+$states)}else{''}
+    return [pscustomobject]@{Status=$status;Summary=$summary;Evidence=$evidence;Manual=$manual;Binding=$binding}
 }
 
 function Read-ClaudeProxyVariables([string]$Scope) {
