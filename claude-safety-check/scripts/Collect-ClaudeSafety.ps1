@@ -103,7 +103,8 @@ if($presetError){$langStatus='unknown';$langSummary='无法读取本机预设，
 if(-not $langList.Count){$langStatus='unknown';$langSummary='无法核对当前用户的 Windows 显示语言和区域格式。'}
 Add-Check 'language' '设备环境' '系统与界面语言' $langStatus $langSummary @($langList | ForEach-Object {"Language=$_"}) '核对系统语言、浏览器语言和键盘布局是否仍符合你的实际使用环境。'
 $clock=Get-ClaudeClockState
-Add-Check 'clock-sync' '设备环境' 'Windows 时间同步' $clock.Status $clock.Summary $clock.Evidence '打开 Windows 设置 → 时间和语言 → 日期和时间，查看上次成功同步的时间。'
+$clockHint=if($clock.Status -eq 'pass'){'近期校时已确认，无需手动同步或更改定位设置。'}else{'打开 Windows 设置 → 时间和语言 → 日期和时间，查看上次成功同步的时间。'}
+Add-Check 'clock-sync' '设备环境' 'Windows 时间同步' $clock.Status $clock.Summary $clock.Evidence $clockHint
 
 $keyboardEvidence=@()
 try{
@@ -195,8 +196,7 @@ if($shortcutValid -and $proxyGuardConfigured -and $tcpRead){
     if($listenerStatus -eq 'pass'){$listenerEvidence+='程序 DigilinkCore.exe'}
 }
 Add-Check 'proxy-listener' '网络链路' 'DigiLink 监听程序' $listenerStatus $listenerSummary $listenerEvidence '启动官方客户端，核对端口和程序来源。进程路径不能证明软件发布者、上游或实际出口。' $true $true
-$watchAudit=Get-ClaudeWatchAudit $entry $links.Running.Status
-Add-Check 'disconnect-close' '网络链路' '断线自动关窗' $watchAudit.Status $watchAudit.Summary @('约每秒检查本机端口和进程。端口消失、进程更换或连续 3 次连接失败时请求关窗。') '关闭时可能丢失未保存的内容。若出现保存提示，请手动处理。网络恢复后手动重开。'
+Add-Check 'disconnect-close' '网络链路' '断线自动关窗' 'unknown' '等待核实监控状态。' @('约每秒检查本机端口和进程。端口消失、进程更换或连续 3 次连接失败时请求关窗。') '关闭时可能丢失未保存的内容。若出现保存提示，请手动处理。网络恢复后手动重开。'
 
 $dnsRows=@(); $dnsEvidence=@()
 try{
@@ -286,7 +286,7 @@ $winFirewall=Get-ClaudeFirewallState
 Add-Check 'windows-firewall' '网络链路' 'Windows 防火墙开关' $winFirewall.Status $winFirewall.Summary $winFirewall.Evidence '核对 Windows 防火墙服务和三类网络的有效策略。' $true $true
 Add-Check 'firewall-5157' '网络链路' '拦截事件 5157' $blockStatus $blockSummary $blockEvidence '拦截记录只证明对应的连接被阻止，无记录也可能是程序没有尝试直连。'
 Add-Check 'kill-switch' '网络链路' 'DigiLink 端口关闭实测' 'unknown' '还没有可用的断线记录。自动复查不会替你断网。' @('另有一项专门检查端口仍开着的情况。') '保存工作、关闭 Claude 后点「断线实测」，按提示完成连接、断开和恢复。'
-Add-Check 'upstream-loss-test' '网络链路' 'DigiLink 还开着但线路断了' 'unknown' '客户端还在，线路却断了。这种情况需要另外验证。无法重现就先留灰。' @('请先关闭 Claude。要能独立确认上游中断，电脑仍能联网，且 DigiLink 本机端口一直开着。') '已验证上述情况。专用火狐能打开普通测试页，线路断时打不开新网页，恢复后又能打开。' $false
+Add-Check 'upstream-loss-test' '网络链路' '上游断线实测' 'unknown' '尚未验证 DigiLink 开着、线路中断时，专用火狐会不会直接联网。' @('先关闭 Claude。仅在电脑能联网、DigiLink 本机端口仍开着且确认上游已断时测试。') '我已实测，专用火狐断线前能打开新网页，断线时打不开，恢复后又能打开。' $false
 $location=Get-ClaudeLocationAudit
 $locationHint=if($location.Manual){'打开 Windows 设置 → 隐私和安全性 → 位置，确认第一项「定位服务」为关，再勾选下方确认框。'}
     else{'看「设置 → 隐私和安全性 → 位置」中第一项「定位服务」。保存的允许记录不能证明总开关已打开。'}
@@ -389,13 +389,31 @@ foreach($c in $script:Checks){
 $report=[pscustomobject][ordered]@{
     schemaVersion=3; chatOnly=[bool]$ChatOnly; generatedAt=(Get-Date).ToString('o');profileId=$profileId
     proxyPort=[int]$proxyPort;listenerPid=$listenerPid
-    probeBinding=$stableBinding
+    probeBinding=$stableBinding;watchBinding=''
     mode='offline-local';overall=$null;readiness=$null;counts=$null;checks=$script:Checks.ToArray()
     disclaimer='只涵盖列出的检查范围，不能保证账号安全或网络始终走同一路径。'
 }
 Set-ClaudeProbeFindings -Report $report
 Invoke-ClaudeNetworkAudit -Report $report -Entry $entry -BrowserStamp $firefoxStamp -UserStamp $userStamp `
     -Simple:$CheckEgress -Deep:$CheckBrowserNetwork -ExpectedCountry ([string]$ExpectedCountry).ToUpperInvariant()
+Set-ClaudeUpstreamBinding $report
+# Deep checks may outlive the 15-second monitor freshness window. Sample the
+# actual session and its watcher together, only after those checks finish.
+$sessionRow=$report.checks | Where-Object id -eq 'firefox-session'
+if($entry.Valid){
+    try{
+        $current=Get-ClaudeRunningLinkStatus $entry
+        $sessionRow.status=$current.Status; $sessionRow.summary=$current.Summary; $sessionRow.evidence=$current.Evidence
+    }catch{$sessionRow.status='unknown';$sessionRow.summary='无法复核专用窗口。';$sessionRow.evidence=@()}
+}
+$watchAudit=Get-ClaudeWatchAudit $entry $sessionRow.status
+$watchRow=$report.checks | Where-Object id -eq 'disconnect-close'
+$watchRow.status=$watchAudit.Status; $watchRow.summary=$watchAudit.Summary
+$watchRow.blocking=($sessionRow.status -eq 'pass')
+if($watchAudit.Proof){
+    $report.watchBinding=Get-ClaudeWatchBinding $watchAudit.Proof
+    $null=Revoke-ClaudeStaleWatch $report
+}
 $report.generatedAt=(Get-Date).ToString('o')
 Update-ClaudeSafetyReport -Report $report
 if($OutputPath){

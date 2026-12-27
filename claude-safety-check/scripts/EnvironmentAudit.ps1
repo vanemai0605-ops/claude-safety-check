@@ -1,5 +1,9 @@
 ﻿#Requires -Version 5.1
 # All three checks are local. Never enable a service, set time or contact an NTP server.
+if(-not (Test-Path -LiteralPath 'Function:\Get-ProxyOnlyInterfaceStatus')){
+    . (Join-Path $PSScriptRoot 'ProxyOnly.Common.ps1')
+}
+
 function Get-ClaudeFirewallState {
     $service='未知'
     $incomplete=$false
@@ -32,7 +36,16 @@ function Get-ClaudeFirewallState {
         if ($state -eq '未知') {$incomplete=$true}
         $evidence+="$($names[$key])网络 $state"
     }
+    $interfaces=Get-ProxyOnlyInterfaceStatus $profiles
+    switch($interfaces){
+        'clear' {$evidence+='未发现防火墙排除的网卡。'}
+        'excluded' {$evidence+='默认路由使用的网卡被当前网络配置排除。'}
+        'uncertain' {$evidence+='防火墙排除了部分网卡，不能确认所有出口都受保护。'}
+        default {$evidence+='未能读全三类网络的网卡排除设置。'}
+    }
     if ($disabled) {return @{Status='risk';Summary='Windows 防火墙服务或部分网络配置未启用。';Evidence=$evidence}}
+    if ($interfaces -eq 'excluded') {return @{Status='risk';Summary='防火墙排除了默认出口网卡。请核对当前网络的防火墙设置。';Evidence=$evidence}}
+    if ($interfaces -ne 'clear') {return @{Status='unknown';Summary=$evidence[-1];Evidence=$evidence}}
     if ($incomplete) {return @{Status='unknown';Summary='无法确认防火墙服务和三类网络的有效状态。';Evidence=$evidence}}
     return @{Status='pass';Summary='Windows 防火墙运行中，域、专用和公用网络均已启用。';Evidence=$evidence}
 }
@@ -82,13 +95,112 @@ function Read-ClaudeLocalStatus {
 
 function Get-ClaudeTimeStatusText {return Read-ClaudeLocalStatus -Kind time}
 
+function Get-ClaudeSyncResult([datetime]$TimeUtc,[string]$Source) {
+    $age=[datetime]::UtcNow-$TimeUtc
+    $stamp=$TimeUtc.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
+    $evidence=@("上次成功同步 $stamp",$Source)
+    if ($age.TotalSeconds -lt 0) {return @{Status='review';Summary='上次同步时间晚于当前系统时间。';Evidence=$evidence}}
+    if ($age.TotalDays -gt 7) {return @{Status='review';Summary='上次成功校时已超过 7 天，请复核。';Evidence=$evidence}}
+    return @{Status='pass';Summary='近 7 天有成功校时记录，未测量当前时间偏差。';Evidence=$evidence}
+}
+
+function Read-ClaudeTimeEvents {
+    # Newest first. Keep only the latest service run, never log the raw XML or server addresses.
+    $filter=@{LogName='Microsoft-Windows-Time-Service/Operational';ProviderName='Microsoft-Windows-Time-Service'}
+    $events=Get-WinEvent -FilterHashtable $filter -MaxEvents 64 -ErrorAction Stop
+    try {
+        foreach($event in $events){
+            $fields=@{}
+            if($event.Id -in 258,260,261,264,265){
+                foreach($field in ([xml]$event.ToXml()).Event.EventData.Data){
+                    if($fields.ContainsKey($field.Name)){throw 'Duplicate time event field'}
+                    $fields[$field.Name]=$field.'#text'
+                }
+            }
+            [pscustomobject]@{Id=$event.Id;ProcessId=$event.ProcessId;Level=$event.Level
+                RecordId=$event.RecordId;TimeUtc=$event.TimeCreated.ToUniversalTime();Data=$fields}
+            if($event.Id -eq 257){break}
+        }
+    } finally {foreach($event in $events){$event.Dispose()}}
+}
+
+function Test-ClaudeTimeSourceEvent($Selected) {
+    # System 35 may precede the clock adjustment by milliseconds. Use record order,
+    # not a local-time StartTime filter, and reject newer warnings or a different run.
+    $filter=@{LogName='System';ProviderName='Microsoft-Windows-Time-Service'}
+    $events=Get-WinEvent -FilterHashtable $filter -MaxEvents 64 -ErrorAction Stop
+    try {
+        foreach($event in $events){
+            if($event.Level -in 1,2,3){return $false}
+            if($event.Id -eq 35){
+                return $event.ProcessId -eq $Selected.ProcessId -and
+                    [math]::Abs(($event.TimeCreated.ToUniversalTime()-$Selected.TimeUtc).TotalSeconds) -le 5
+            }
+        }
+        return $false
+    } finally {foreach($event in $events){$event.Dispose()}}
+}
+
+function Get-ClaudeStoppedClockState {
+    $unknown=@{Status='unknown';Summary='校时服务已停止，未找到完整的近期校时记录。';Evidence=@('仅核对本机 Windows 时间日志')}
+    try {
+        $events=@(Read-ClaudeTimeEvents)
+        if($events.Count -lt 5 -or $events[0].Id -ne 258 -or $events[-1].Id -ne 257 -or
+            $events[0].ProcessId -le 0 -or $events[0].Data.ErrorMessage -notmatch '^0x00000000(?:\s*:|$)'){return $unknown}
+        # A normal stop, a reachable NTP server or a clock adjustment alone cannot prove sync.
+        # Correlate the last adjustment with the selected NTP source in this run by record order.
+        $previous=[long]::MaxValue
+        $set=$null; $selected=$null; $matched=$false
+        foreach($event in $events){
+            if($event.ProcessId -ne $events[0].ProcessId -or $event.RecordId -le 0 -or
+                $event.RecordId -ge $previous -or $event.Level -ne 4){return $unknown}
+            $previous=$event.RecordId
+            if($event.Id -eq 258 -and $event.RecordId -ne $events[0].RecordId){return $unknown}
+            if($matched){continue}
+            switch($event.Id){
+                260 {
+                    if(-not $set -and ($event.Data.LastSyncError -ne '0' -or $event.Data.LeapIndicator -notmatch '^[012]$')){return $unknown}
+                }
+                261 {
+                    if($selected -or ($set -and [math]::Abs(($set.TimeUtc-$event.TimeUtc).TotalSeconds) -gt 5)){return $unknown}
+                    if(-not $set){$set=$event}
+                }
+                265 {
+                    if(-not $set -or $selected -or $event.Data.LocalStratumNumber -notmatch '^(?:[1-9]|1[0-5])$'){return $unknown}
+                    if([math]::Abs(($set.TimeUtc-$event.TimeUtc).TotalSeconds) -gt 5){return $unknown}
+                    $selected=$event
+                    $source=[string]$event.Data.TimeSource
+                    if($source -notmatch '[a-z0-9]' -or $source -match 'CMOS|Free.running|Local Clock|本地时钟|本機時鐘|^(LOCL|Local|None|Unknown|Unspecified|N/A)$'){return $unknown}
+                }
+                264 {
+                    if(-not $selected -or $source -notin ($event.Data.AllNtpServers -split '\s*;\s*')){return $unknown}
+                    $matched=$true
+                }
+            }
+        }
+        if(-not $matched -or $set.Data.NewTime -notmatch '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?Z$'){return $unknown}
+        $utc=[datetime]::Parse($set.Data.NewTime,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind)
+        if([math]::Abs(($utc-$set.TimeUtc).TotalSeconds) -gt 5){return $unknown}
+        $result=Get-ClaudeSyncResult $utc 'Windows 日志已核对时间源和校时记录，服务随后正常停止。'
+        if($result.Status -eq 'pass' -and -not (Test-ClaudeTimeSourceEvent $selected)){
+            $unknown.Summary='系统日志中缺少对应的校时记录，或随后出现了同步警告。'
+            return $unknown
+        }
+        return $result
+    } catch {return $unknown}
+}
+
 function Get-ClaudeClockState {
     $unknown=@{Status='unknown';Summary='未读到可核对的本机校时记录。';Evidence=@('只查询 Windows 时间服务，不访问时间服务器')}
     try {
         $text=Get-ClaudeTimeStatusText
         if ($text -isnot [string] -or $text.Length -gt 16384) {
-            if(-not $text -and (Get-Service -Name W32Time -ErrorAction Stop).Status -eq 'Stopped'){
-                $unknown.Summary='Windows 时间服务当前未运行，无法确认最近校时结果。'
+            if(-not $text){
+                $service=Get-Service -Name W32Time -ErrorAction Stop
+                if($service.Status -eq 'Stopped'){
+                    if($service.StartType -in 'Manual','Automatic'){return Get-ClaudeStoppedClockState}
+                    if($service.StartType -eq 'Disabled'){$unknown.Summary='Windows 时间服务已禁用，无法确认自动校时。'}
+                }
             }
             return $unknown
         }
@@ -126,11 +238,7 @@ function Get-ClaudeClockState {
         if (-not [datetime]::TryParse($fields.last,$culture,[Globalization.DateTimeStyles]::NoCurrentDateDefault,[ref]$date) -or
             $date.Kind -ne [DateTimeKind]::Unspecified -or [TimeZoneInfo]::Local.IsInvalidTime($date) -or
             [TimeZoneInfo]::Local.IsAmbiguousTime($date)) {return $unknown}
-        $age=[datetime]::UtcNow-$date.ToUniversalTime()
-        $evidence=@('上次成功同步 '+$date.ToString('yyyy-MM-dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture))
-        if ($age.TotalSeconds -lt 0) {return @{Status='review';Summary='上次同步时间晚于当前系统时间。';Evidence=$evidence}}
-        if ($age.TotalDays -gt 7) {return @{Status='review';Summary='上次成功校时已超过 7 天，请复核。';Evidence=$evidence}}
-        return @{Status='pass';Summary='近 7 天有成功校时记录，未测量当前时间偏差。';Evidence=$evidence}
+        return Get-ClaudeSyncResult $date.ToUniversalTime() 'Windows 时间服务当前状态'
     } catch {return $unknown}
 }
 

@@ -6,9 +6,10 @@ function Assert-Recheck($Value,$Label){
     if(-not $Value){throw "FAIL $Label"}
     "PASS $Label"
 }
-foreach($id in 'external-link-test','upstream-loss-test'){
+foreach($id in 'external-link-test','public-egress'){
     Assert-Recheck ((Get-ClaudeConfirmationLifetime @{id=$id}) -eq 86400) "24h limit $id"
 }
+Assert-Recheck ((Get-ClaudeConfirmationLifetime @{id='upstream-loss-test'}) -eq [long]::MaxValue) 'historical outage test stays bound to its environment'
 $addresses=@(@{IPAddress='::1'},@{IPAddress='fe80::1'},@{IPAddress='fc00::7'},@{IPAddress='192.0.2.1'},@{IPAddress='2001:db8::1'})
 $routes=@([pscustomobject]@{DestinationPrefix='::/0'},[pscustomobject]@{DestinationPrefix='0.0.0.0/0'})
 $v=Get-ClaudeIpv6State $addresses $routes $true $true

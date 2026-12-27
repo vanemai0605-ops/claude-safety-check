@@ -33,6 +33,51 @@ function Get-LampStatus($items){
     return 'unknown'
 }
 
+# A full audit validates the dedicated profile and both process identities.
+# Between audits the UI can revoke, but never grant, that proof.
+function Get-ClaudeWatchBinding($State){
+    foreach($name in 'watcher','watchStart','browser','browserStart'){
+        if(($State.$name -isnot [int] -and $State.$name -isnot [long]) -or $State.$name -le 0){return ''}
+    }
+    return Get-ClaudeContextHash @('watch-v1',$State.watcher,$State.watchStart,$State.browser,$State.browserStart)
+}
+
+function Test-ClaudeWatchProcess([int]$Number,[long]$Ticks,[string[]]$Names){
+    $p=[Diagnostics.Process]::GetProcessById($Number)
+    try{return (-not $p.HasExited -and $p.ProcessName -in $Names -and $p.StartTime.ToUniversalTime().Ticks -eq $Ticks)}
+    finally{$p.Dispose()}
+}
+
+function Revoke-ClaudeStaleWatch($Report,[long]$Now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()){
+    if(-not $Report){return $false}
+    $item=$Report.checks | Where-Object id -eq 'disconnect-close'
+    if(-not $item -or ($item.status -ne 'pass' -and
+        ($item.status -ne 'unknown' -or $Report.watchBinding -cnotmatch '\A[a-f0-9]{64}\z'))){return $false}
+    $reason='监控已失联，暂缓使用。请手动关闭专用窗口，重新检查。'
+    $status='unknown'
+    try{
+        $mode=Get-ClaudeWatchMode
+        if($mode -eq 'off'){$reason='自动关窗已关闭。断线时请手动关闭专用窗口。'}
+        elseif($mode -eq 'on'){
+            $state=Read-ClaudeWatchFile status
+            if($Report.watchBinding -cmatch '\A[a-f0-9]{64}\z' -and
+               (Get-ClaudeWatchBinding $state) -ceq $Report.watchBinding -and
+               ($state.utc -is [int] -or $state.utc -is [long]) -and
+               $state.utc -ge ($Now-15) -and $state.utc -le $Now -and $state.phase -is [string]){
+                if($state.phase -ceq 'closing'){$status='review';$reason='已请求关窗，请确认专用窗口已退出。'}
+                elseif($state.phase -ceq 'waiting'){$reason='正在复核上游连接，暂缓使用。'}
+                elseif($state.phase -ceq 'watching' -and
+                       (Test-ClaudeWatchProcess $state.watcher $state.watchStart @('powershell','pwsh')) -and
+                       (Test-ClaudeWatchProcess $state.browser $state.browserStart @('firefox'))){return $false}
+            }
+        }
+    }catch{} # Unreadable evidence cannot preserve a previous pass.
+    if($item.status -eq $status -and $item.summary -ceq $reason -and $item.blocking){return $false}
+    $item.status=$status; $item.summary=$reason; $item.blocking=$true
+    Update-ClaudeSafetyReport $Report
+    return $true
+}
+
 function Get-ClaudeConfirmationLifetime($check){
     # This is a dated historical observation, valid only for the same bound environment.
     if($check.id -eq 'upstream-loss-test'){return [long]::MaxValue}
@@ -51,7 +96,7 @@ function Test-ClaudeConfirmationEligible($Report,$Check){
 }
 
 function New-ClaudeConfirmationState {
-    return @{profileId='';entries=@{};dirty=$false;invalid=$false;expired=$false}
+    return @{profileId='';entries=@{};dirty=$false;invalid=$false;expired=$false;lastUpstreamUtc=0L}
 }
 
 function Read-ClaudeConfirmationState([string]$Path){
@@ -67,6 +112,10 @@ function Read-ClaudeConfirmationState([string]$Path){
         if($saved.version -ne 2 -or $saved.profileId -isnot [string] -or
             $saved.profileId -notmatch '\A[0-9a-f]{64}\z' -or $saved.entries -isnot [array]){throw 'Unsupported confirmation state.'}
         $state.profileId=$saved.profileId
+        if(($saved.lastUpstreamUtc -is [long] -or $saved.lastUpstreamUtc -is [int]) -and
+            $saved.lastUpstreamUtc -gt 0 -and $saved.lastUpstreamUtc -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()){
+            $state.lastUpstreamUtc=[long]$saved.lastUpstreamUtc
+        }
         foreach($entry in $saved.entries){
             if($entry.id -isnot [string] -or $entry.id -notmatch '\A[a-z0-9-]{1,64}\z' -or
                $entry.key -isnot [string] -or $entry.key -notmatch '\A[0-9a-f]{64}\z' -or
@@ -112,7 +161,7 @@ function Write-ClaudePrivateState([string]$Path,$Data){
 function Save-ClaudeConfirmationState([string]$Path,$State){
     if(-not $State.dirty){return}
     if($State.profileId -notmatch '\A[0-9a-f]{64}\z'){throw 'No confirmation profile.'}
-    Write-ClaudePrivateState $Path ([ordered]@{version=2;profileId=$State.profileId;entries=@($State.entries.Values)})
+    Write-ClaudePrivateState $Path ([ordered]@{version=2;profileId=$State.profileId;entries=@($State.entries.Values);lastUpstreamUtc=$State.lastUpstreamUtc})
     $State.dirty=$false; $State.invalid=$false
 }
 
@@ -192,6 +241,7 @@ function Sync-ClaudeSafetyConfirmations {
     param($Report,$State,[long]$Now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
     if($Report.profileId -isnot [string] -or $Report.profileId -notmatch '\A[0-9a-f]{64}\z'){throw 'Invalid safety profile.'}
     if($State.profileId -ne $Report.profileId){
+        if($State.lastUpstreamUtc){$State.lastUpstreamUtc=0L;$State.dirty=$true}
         if($State.entries.Count){$State.dirty=$true; $State.expired=$true; $State.entries.Clear()}
         $State.profileId=$Report.profileId
     }
@@ -219,6 +269,9 @@ function Sync-ClaudeSafetyConfirmations {
     }
     foreach($id in @($State.entries.Keys)){
         if(-not $accepted.ContainsKey($id)){
+            if($id -eq 'upstream-loss-test' -and $State.entries[$id].utc -le $Now){
+                $State.lastUpstreamUtc=$State.entries[$id].utc
+            }
             $State.entries.Remove($id); $State.dirty=$true; $State.expired=$true
         }
     }
@@ -232,6 +285,7 @@ function Set-ClaudeSafetyConfirmation {
     if($Confirmed){
         $State.entries[$Check.id]=@{id=$Check.id;key=$Check.confirmationKey;utc=$Now}
     }else{$State.entries.Remove($Check.id)}
+    if($Check.id -eq 'upstream-loss-test'){$State.lastUpstreamUtc=0L}
     $State.dirty=$true
     Sync-ClaudeSafetyConfirmations -Report $Report -State $State -Now $Now
 }

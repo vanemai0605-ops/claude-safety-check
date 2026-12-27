@@ -45,19 +45,23 @@ namespace ClaudeSafety {
             var name=new StringBuilder(128);
             return GetClassNameW(window,name,name.Capacity)>0 && name.ToString()=="MozillaWindowClass";
         }
-        public static bool RequestClose(uint processId, long creationTime) {
+        public static string RequestClose(uint processId, long creationTime) {
             // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
             IntPtr handle=OpenProcess(0x101000,false,processId);
-            if (handle==IntPtr.Zero) return false;
+            if (handle==IntPtr.Zero) return "blocked";
             try {
                 long start,exit,kernel,user;
                 if (!GetProcessTimes(handle,out start,out exit,out kernel,out user) || start!=creationTime)
-                    return false;
+                    return "blocked";
                 var windows=new List<IntPtr>();
                 if (!EnumWindows(delegate(IntPtr w, IntPtr unused) {
                     if (IsBrowserWindow(w,processId)) windows.Add(w);
                     return true;
-                },IntPtr.Zero) || windows.Count==0) return false;
+                },IntPtr.Zero)) return "blocked";
+                // A new browser can own parent.lock before its first window
+                // exists. Only this outcome is safe to retry: nothing was sent.
+                if (windows.Count==0 && WaitForSingleObject(handle,0)==258) return "pending";
+                if (windows.Count==0) return "blocked";
                 bool all=true;
                 foreach (IntPtr w in windows) {
                     uint owner;
@@ -66,7 +70,7 @@ namespace ClaudeSafety {
                         GetWindowThreadProcessId(w,out owner)==0 || owner!=processId ||
                         !PostMessageW(w,0x0010,IntPtr.Zero,IntPtr.Zero)) all=false; // WM_CLOSE
                 }
-                return all;
+                return all ? "requested" : "blocked";
             } finally { CloseHandle(handle); }
         }
     }
@@ -144,7 +148,8 @@ function Request-ClaudeSafeClose($Target) {
         $live=Get-ClaudeSafeTarget -FirefoxPath $Target.FirefoxPath -ProfilePath $Target.ProfilePath
         if (-not $live -or $live.ProcessId -ne $Target.ProcessId -or $live.StartTimeUtc -ne $Target.StartTimeUtc -or
             $live.SessionId -ne $Target.SessionId -or $live.OwnerSid -cne $Target.OwnerSid) {return 'unverified'}
-        if (Send-ClaudeSafeWindowRequest $live) {return 'requested'}
+        $result=Send-ClaudeSafeWindowRequest $live
+        if ($result -is [string] -and $result -cin 'requested','pending') {return $result}
         return 'blocked'
     } catch {return 'unverified'}
 }

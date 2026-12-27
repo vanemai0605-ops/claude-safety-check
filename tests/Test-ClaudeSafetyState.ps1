@@ -3,6 +3,7 @@
 $ErrorActionPreference='Stop'
 $skill=Join-Path (Split-Path $PSScriptRoot -Parent) 'claude-safety-check'
 . (Join-Path $skill 'scripts\ClaudeSafetyState.ps1')
+. (Join-Path $skill 'scripts\Collector.Common.ps1')
 function Assert-SafetyState([bool]$ok,[string]$label){
     if(-not $ok){throw "Failed: $label"}
     "PASS $label"
@@ -17,6 +18,44 @@ $dir=Join-Path ([IO.Path]::GetTempPath()) ('ClaudeLightTest-'+[guid]::NewGuid().
 $path=Join-Path $dir 'current.json'
 $uiPath=Join-Path $dir 'light.json'
 $now=1700000000
+& {
+    function Get-ClaudeWatchMode {return $mode}
+    function Read-ClaudeWatchFile($Name){if($broken){throw 'fixture'};return $sample}
+    function Test-ClaudeWatchProcess($Number,$Ticks,$Names){return $Number -ne $dead}
+    foreach($case in 'fresh','age','future','off','wrong','dead','browser','closing','waiting','bad','missing'){
+        $sample=@{phase='watching';utc=$now;watcher=12;watchStart=1234L;browser=19;browserStart=4567L}
+        $mode='on';$dead=0;$broken=$false
+        $item=@{id='disconnect-close';status='pass';automated=$true;blocking=$false;summary=''}
+        $report=@{checks=@($item);watchBinding=Get-ClaudeWatchBinding $sample}
+        switch($case){
+            'fresh'{$sample.utc-=15}
+            'age'{$sample.utc-=16}
+            'future'{$sample.utc++}
+            'off'{$mode='off'}
+            'wrong'{$sample.browserStart++}
+            'dead'{$dead=$sample.watcher}
+            'browser'{$dead=$sample.browser}
+            'closing'{$sample.phase='closing'}
+            'waiting'{$sample.phase='waiting'}
+            'bad'{$broken=$true}
+            'missing'{$report.watchBinding=''}
+        }
+        $changed=Revoke-ClaudeStaleWatch $report $now
+        if($case -eq 'fresh'){
+            Assert-SafetyState (-not $changed -and $item.status -eq 'pass') 'fresh bound live processes keep pass'
+        }else{
+            Assert-SafetyState ($changed -and $item.status -ne 'pass' -and $report.readiness -eq 'hold') "expired watch revoked $case"
+            if($case -eq 'closing'){Assert-SafetyState ($item.status -eq 'review') 'close request needs attention'}
+            Assert-SafetyState (-not (Revoke-ClaudeStaleWatch $report $now)) 'timer cannot promote a revoked watch'
+            if($case -eq 'waiting'){
+                $sample.phase='closing'
+                Assert-SafetyState ((Revoke-ClaudeStaleWatch $report $now) -and $item.status -eq 'review') 'watcher closure after waiting is displayed immediately'
+                $sample.phase='watching'
+                Assert-SafetyState (-not (Revoke-ClaudeStaleWatch $report $now) -and $item.status -eq 'review') 'timer cannot restore a closed session'
+            }
+        }
+    }
+}
 try{
     $loc=New-SafetyFixture 'windows-location'
     $state=New-ClaudeConfirmationState
@@ -182,6 +221,14 @@ try{
     $up.checks[1].confirmationKey='4'*64
     Sync-ClaudeSafetyConfirmations $up $st ($now+86402)
     Assert-SafetyState ($up.counts.confirmed -eq 0 -and $st.entries.Count -eq 0) 'environment change needs fresh manual evidence'
+    Save-ClaudeConfirmationState $path $st
+    $st=Read-ClaudeConfirmationState $path
+    $up.checks[1].confirmationKey='2'*64
+    Sync-ClaudeSafetyConfirmations $up $st ($now+86403)
+    Assert-SafetyState ($st.lastUpstreamUtc -eq $now -and $up.counts.confirmed -eq 0) 'a historical date is not a valid approval'
+    Set-ClaudeSafetyConfirmation $up $st $up.checks[1] $true ($now+86404)
+    Set-ClaudeSafetyConfirmation $up $st $up.checks[1] $false ($now+86405)
+    Assert-SafetyState (-not $st.lastUpstreamUtc -and -not $st.entries.Count) 'explicit removal forgets the old confirmation'
     [IO.File]::WriteAllText($uiPath,'{"compact":true,"chatOnly":"true"}')
     $ui=Read-ClaudeLightPreferences $uiPath
     Assert-SafetyState ($ui.compact -and -not $ui.chatOnly) 'wrong preference type cannot skip checks'

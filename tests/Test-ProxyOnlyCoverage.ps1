@@ -31,7 +31,27 @@ function Get-NetFirewallRule($PolicyStore,$Name,[switch]$TracePolicyStore,$Error
     }
 }
 function Get-NetFirewallProfile($PolicyStore,$ErrorAction){
-    foreach($f in 'Domain','Private','Public'){[pscustomobject]@{Name=$f; Enabled=($fault -ne 'firewall-off'); AllowLocalFirewallRules='True'}}
+    if($PolicyStore -ne 'ActiveStore'){throw 'Wrong policy store'}
+    foreach($f in 'Domain','Private','Public'){
+        $profile=[pscustomobject]@{Name=$f; Enabled=($fault -ne 'firewall-off'); AllowLocalFirewallRules='True';DisabledInterfaceAliases='NotConfigured'}
+        if($f -eq 'Public'){
+            switch($fault){
+                'missing-aliases' {$profile.PSObject.Properties.Remove('DisabledInterfaceAliases')}
+                'invalid-aliases' {$profile.DisabledInterfaceAliases=42}
+                'excluded' {$profile.DisabledInterfaceAliases='Test Wi-Fi'}
+                'other-adapter' {$profile.DisabledInterfaceAliases='Old Alias'}
+                'route-denied' {$profile.DisabledInterfaceAliases='Test Wi-Fi'}
+            }
+        }
+        $profile
+    }
+}
+function Get-NetRoute($PolicyStore,$ErrorAction){
+    if($PolicyStore -ne 'ActiveStore' -or $fault -eq 'route-denied'){throw 'unavailable'}
+    [pscustomobject]@{DestinationPrefix='0.0.0.0/0';InterfaceAlias='Test Wi-Fi';InterfaceIndex=2;State='Alive'}
+}
+function Get-NetConnectionProfile($ErrorAction){
+    [pscustomobject]@{NetworkCategory='Public';InterfaceAlias='Test Wi-Fi';InterfaceIndex=2}
 }
 function Get-NetFirewallApplicationFilter($AssociatedNetFirewallRule,$ErrorAction){
     [pscustomobject]@{Program=$AssociatedNetFirewallRule.Program;Package=$null}
@@ -80,6 +100,15 @@ Assert-CoverageTest (($plan[1].RemoteAddress -join ',') -eq '::2-ffff:ffff:ffff:
 $fault=''
 $valid=Get-ProxyOnlyCoverage -AppId Demo -Plan $plan
 Assert-CoverageTest ($valid.Status -eq 'pass' -and $valid.Rules.Count -eq 3) "planned generation verification $($valid.Reasons)"
+foreach($fault in 'excluded','other-adapter','route-denied','missing-aliases','invalid-aliases'){
+    $expected=if($fault -eq 'excluded'){'review'}else{'unknown'}
+    foreach($check in @((Get-ProxyOnlyCoverage -AppId Demo -Plan $plan),(Get-ProxyOnlyCoverage -AppId Demo))){
+        Assert-CoverageTest ($check.Status -eq $expected -and $check.Reasons.Count -eq 1 -and
+            ($check.Reasons -join '') -notmatch 'Test Wi-Fi|Old Alias') "$fault must prevent pass without returning alias"
+    }
+    $runtime=Get-ProxyOnlyRuntimeCoverage -ExecutablePaths $exe -AppIds @('Demo') -RuntimePaths @()
+    Assert-CoverageTest ($runtime.Status -eq $expected) "runtime coverage preserves $fault"
+}
 foreach ($fault in 'ok','prefix','denied','absent','foreign','bad-description','wrong-direction','inactive','missing-v6','missing-interface','active-missing','disabled','blocked-merge','different-app','only-public','firewall-off','udp-only','53-only','wrong-alias','wrong-address') {
     $expected=if($fault -in @('ok','prefix')){'pass'}elseif($fault -in @('denied','foreign','wrong-direction','bad-description')){'unknown'}elseif($fault -eq 'absent'){'absent'}else{'review'}
     $check=Get-ProxyOnlyCoverage -AppId Demo

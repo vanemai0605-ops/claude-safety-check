@@ -35,7 +35,7 @@ function New-TraceFixture {
 
 function New-ProbeReport {
     [pscustomobject]@{
-        profileId='1'*64
+        profileId='1'*64;probeBinding='2'*64
         checks=@(foreach($id in 'kill-switch','dns-disconnect-test','public-egress'){
             $key=switch($id){'kill-switch'{'a'*64}; 'dns-disconnect-test'{'b'*64}; default{'c'*64}}
             [pscustomobject]@{
@@ -44,6 +44,108 @@ function New-ProbeReport {
             }
         })
     }
+}
+
+# Load only the two pure guide checks, with synthetic session state. The
+# entry point itself would open a guide and ask for administrator access.
+$guidePath=Join-Path (Split-Path $PSScriptRoot -Parent) 'claude-safety-check\scripts\Test-ClaudeSafeDisconnect.ps1'
+$guideAst=[Management.Automation.Language.Parser]::ParseFile($guidePath,[ref]$null,[ref]$null)
+foreach($fn in $guideAst.FindAll({param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in 'Assert-DisconnectSession','Assert-DisconnectBinding'
+},$true)){. ([scriptblock]::Create($fn.Extent.Text))}
+function Get-ClaudeFirefoxSession($ProfilePath){return $session}
+function New-GuideContext {
+    [pscustomobject]@{Report=New-ProbeReport;Firefox='test.exe';Port=7892
+        Entry=[pscustomobject]@{Valid=$true;ProfilePath='mock';DigiLinkPath='core'}}
+}
+# Exercise the guide's own try/catch/finally from the lock acquisition onward,
+# excluding imports and host checks. All locks and child processes are fakes.
+function Invoke-GuideFixture([string]$Scenario,[switch]$Preview){
+    $body=$guideAst.EndBlock.Statements[-1].Extent.Text
+    $start=$body.IndexOf('$phase=')
+    if($start -lt 0 -or $body -notmatch 'New-ClaudeSafeSessionLock'){throw 'Unexpected guide body'}
+    $body='try{'+$body.Substring($start)
+    $body=$body.Replace("[Threading.Mutex]::new(`$false,'Local\ClaudeSafeDisconnectProbe')","New-GuideMockLock 'probe'")
+    if($body -match 'Threading\.Mutex\]|\& \$PythonPath'){throw 'Unmocked test dependency'}
+    $sim=@{session=$false;probe=$false;ui=0;trace=0;contexts=0;error='';released=0}
+    $PythonPath='mock-python';$trace='mock-trace';$guide='mock-guide';$FromDashboard=$false
+    $work=$null;$ui=$null;$monitor=$null;$watchLock=$null;$guardLock=$null
+    $held=$false;$exclusive=$false;$warning='';$savedAlert=$false
+    function New-GuideMockLock($Name){
+        $lock=[pscustomobject]@{gate=$Name}
+        $lock|Add-Member ScriptMethod WaitOne {
+            $sim[$this.gate]=$scenario -ne ('busy-'+$this.gate)
+            return $sim[$this.gate]
+        }
+        $lock|Add-Member ScriptMethod ReleaseMutex {
+            if(-not $sim[$this.gate]){throw 'Foreign release'}
+            $sim[$this.gate]=$false;$sim.released++
+        }
+        $lock|Add-Member ScriptMethod Dispose {}
+        return $lock
+    }
+    function New-ClaudeSafeSessionLock {New-GuideMockLock 'session'}
+    function Get-ClaudeProbePath {return $fixturePath}
+    function Get-ClaudeWindowsPowerShell {return 'mock-sampler'}
+    function Get-ClaudeFirefoxSession($ProfilePath){
+        if($scenario -eq 'locked' -or ($scenario -eq 'late-window' -and $sim.ui)){return 'locked'}
+        return 'idle'
+    }
+    function Get-DisconnectContext {
+        if(-not $sim.session -or -not $sim.probe){throw 'Missing lock'}
+        $sim.contexts++
+        $context=New-GuideContext
+        if($sim.trace -and $scenario -eq 'offline'){throw 'Listener unavailable'}
+        if($sim.trace -and $scenario -eq 'different'){$context.Report.probeBinding='f'*64}
+        if($sim.ui -and $scenario -eq 'changed'){$context.Report.checks[0].confirmationKey='f'*64}
+        # The final gate must also catch a dedicated window that appeared
+        # between rechecking the context and requesting elevation.
+        if($sim.contexts -eq 1){Assert-DisconnectSession $context.Entry}
+        return $context
+    }
+    function Start-Process($FilePath,$ArgumentList,$WindowStyle,$WorkingDirectory,$Verb,[switch]$PassThru){
+        if(-not $sim.session -or -not $sim.probe){throw 'Unlocked start'}
+        $fake=[pscustomobject]@{HasExited=$false;ExitCode=0}
+        $fake|Add-Member ScriptMethod Dispose {}
+        $fake|Add-Member ScriptMethod WaitForExit {return $true}
+        if($FilePath -eq 'mock-python'){
+            [IO.File]::WriteAllText((Join-Path $work 'user.ready'),'')
+            $sim.ui++
+        }elseif($FilePath -eq 'mock-sampler'){
+            $sim.trace++
+            $fake.HasExited=$true
+            if($scenario -eq 'unclean'){$fake.ExitCode=2}
+            [IO.File]::WriteAllText((Join-Path $work 'trace.ready'),'')
+        }else{throw 'Unexpected process'}
+        return $fake
+    }
+    function Read-RunResult($Name){
+        if($Name -eq 'trace-result.json'){return New-TraceFixture}
+        $probe=New-WebFixture
+        if($scenario -ne 'clean'){$probe.steps.down_site='response'}
+        return $probe
+    }
+    function Write-GuideNotice($Message,[switch]$Problem){$sim.message=$Message}
+    try{$sim.result=& ([scriptblock]::Create($body))}catch{$sim.error=$_.Exception.Message}
+    return $sim
+}
+$before=New-GuideContext
+foreach($session in 'idle','other','locked','unknown',''){
+    $blocked=$false
+    try{Assert-DisconnectSession $before.Entry}catch{$blocked=$true}
+    Assert-ProbeResult ($blocked -eq ($session -notin 'idle','other')) "session check [$session]"
+}
+$changed=New-GuideContext
+$changed.Report.checks[0].confirmationKey='d'*64
+foreach($restart in $false,$true){
+    $blocked=$false
+    try{Assert-DisconnectBinding $before $changed -AfterRecovery:$restart}catch{$blocked=$true}
+    Assert-ProbeResult ($blocked -eq (-not $restart)) "only recovery allows listener restart [$restart]"
+    $different=New-GuideContext
+    $different.Report.probeBinding='9'*64
+    $blocked=$false
+    try{Assert-DisconnectBinding $before $different -AfterRecovery:$restart}catch{$blocked=$true}
+    Assert-ProbeResult $blocked "binding drift prevents sampling or pass [$restart]"
 }
 
 # Parse the production command without running a privileged event collection.
@@ -116,6 +218,13 @@ foreach($step in 'down_site','down_dns'){
     $t.processes[1].tcpConnect=1
     $result=Get-ClaudeProbeAssessment $w $t
     Assert-ProbeResult ($result.web -eq 'risk') "$step response outranks network review"
+    $w.steps.PSObject.Properties.Remove('after')
+    $w.cancel='reconnect-not-observed';$w.portReopened=$false
+    $result=Get-ClaudeProbeAssessment $w $t
+    Assert-ProbeResult ($result.web -eq 'risk' -and $result.issue -eq 'recovery' -and $result.dns -ne 'pass') "$step missing recovery cannot erase response"
+    $w.($step+'Closed')='false'
+    $badFlag=Get-ClaudeProbeAssessment $w $null
+    Assert-ProbeResult ($badFlag.web -eq 'unknown') "$step malformed closure cannot establish a response"
 }
 foreach($field in 'tcpConnect','tcpSend','udpSend'){
     $t=New-TraceFixture
@@ -134,6 +243,34 @@ foreach($index in 1,3,5){
 $dir=Join-Path ([IO.Path]::GetTempPath()) ('ClaudeProbeTest-'+[guid]::NewGuid().ToString('N'))
 $path=Join-Path $dir 'fixture.json'
 try{
+    $fixturePath=Join-Path $dir 'guide.json'
+    foreach($case in 'busy-session','busy-probe','locked','clean'){
+        $flow=Invoke-GuideFixture $case -Preview
+        $releases=switch($case){'busy-session'{0} 'busy-probe'{1} default{2}}
+        Assert-ProbeResult ($flow.result.Ready -is [bool] -and $flow.result.Ready -eq ($case -eq 'clean') -and
+            $flow.result.LiveTest -eq 'not-run' -and $flow.released -eq $releases -and -not $flow.ui -and -not $flow.trace -and
+            -not [IO.File]::Exists($fixturePath)) "preview checks both locks and profile [$case]"
+    }
+    foreach($case in 'changed','late-window','offline','different','unclean','responded','clean'){
+        $flow=Invoke-GuideFixture $case
+        Assert-ProbeResult ($flow.ui -eq 1 -and $flow.released -eq 2 -and -not $flow.session -and -not $flow.probe) "releases both locks [$case]"
+        if($case -in 'changed','late-window'){
+            Assert-ProbeResult ($flow.error -and -not $flow.trace) "blocked before elevation [$case]"
+            continue
+        }
+        $fresh=New-ProbeReport
+        Set-ClaudeProbeFindings $fresh $fixturePath
+        if($case -eq 'clean'){
+            Assert-ProbeResult ($flow.trace -eq 1 -and -not $flow.error -and $fresh.checks[0].status -eq 'pass' -and
+                $fresh.checks[1].status -eq 'pass') "complete matching recovery succeeds [$case]"
+        }elseif($case -eq 'responded'){
+            Assert-ProbeResult ($flow.trace -eq 1 -and -not $flow.error -and $flow.message -match '仍收到网页响应.*已保留' -and
+                $fresh.checks[0].status -eq 'risk') 'successful recovery still shows observed response and saved warning'
+        }else{
+            Assert-ProbeResult ($flow.trace -eq 1 -and $flow.error -match '仍收到网页响应.*已保留.*当前环境未验证' -and
+                $fresh.checks[0].status -eq 'risk' -and $fresh.checks[1].status -eq 'unknown') "failed recheck cannot replace an observed risk [$case]"
+        }
+    }
     $report=New-ProbeReport
     Set-ClaudeProbeFindings $report $path
     Assert-ProbeResult ($report.checks[0].status -eq 'unknown') 'absent file'
@@ -153,6 +290,31 @@ try{
     Save-ClaudeProbeFindings $report $red $path
     Set-ClaudeProbeFindings $report $path
     Assert-ProbeResult ($report.checks[0].status -eq 'risk' -and $report.checks[0].source -eq 'probe') 'red survives persistence'
+    $w=New-WebFixture
+    $w.steps.down_site='response';$w.steps.PSObject.Properties.Remove('after')
+    $w.portReopened=$false;$w.cancel='reconnect-not-observed'
+    $t=New-TraceFixture
+    $t.names[1].events=1
+    $alert=Get-ClaudeProbeAssessment $w $t
+    $report=New-ProbeReport
+    Save-ClaudeProbeFindings $report $alert $path -BeforeRecovery
+    Set-ClaudeProbeFindings $report $path
+    Assert-ProbeResult ($report.checks[0].status -eq 'risk' -and $report.checks[0].summary -match '端口关闭时仍收到网页响应' -and
+        $report.checks[1].status -eq 'review' -and $report.checks[1].summary -match 'DNS 事件') 'reconnect failure retains both observations'
+    foreach($differentKey in '',('e'*64)){
+        $report=New-ProbeReport
+        $report.checks[0].confirmationKey=$differentKey
+        $report.checks[1].confirmationKey=$differentKey
+        Set-ClaudeProbeFindings $report $path
+        Assert-ProbeResult ($report.checks[0].summary -match '上次实测.*仍收到网页响应.*当前环境未验证' -and
+            @($report.checks|Where-Object status -ne 'unknown').Count -eq 0) 'keep history distinct from missing or changed binding'
+    }
+    $report=New-ProbeReport
+    $dnsAlert=Get-ClaudeProbeAssessment (New-WebFixture) $t
+    Save-ClaudeProbeFindings $report $dnsAlert $path -BeforeRecovery
+    Set-ClaudeProbeFindings $report $path
+    Assert-ProbeResult ($dnsAlert.web -eq 'pass' -and $report.checks[0].status -eq 'unknown' -and
+        $report.checks[1].status -eq 'review') 'unchecked recovery never persists provisional web success with a DNS warning'
     $report=New-ProbeReport
     Save-ClaudeProbeFindings $report $good $path
     Set-ClaudeProbeFindings $report $path
@@ -229,6 +391,7 @@ try{
         Assert-ProbeResult (-not @($report.checks | Where-Object status -eq 'pass').Count) 'malformed or oversized record'
     }
 }finally{
+    if([IO.File]::Exists($fixturePath)){[IO.File]::Delete($fixturePath)}
     if([IO.File]::Exists($path)){[IO.File]::Delete($path)}
     if([IO.Directory]::Exists($dir)){[IO.Directory]::Delete($dir)}
 }

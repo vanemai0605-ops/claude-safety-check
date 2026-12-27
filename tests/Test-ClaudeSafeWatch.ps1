@@ -21,9 +21,12 @@ try{
     Assert-Watch ((Get-ClaudeWatchAudit $entry 'info').Status -eq 'info') 'idle is not an automatic pass'
     Assert-Watch ((Get-ClaudeWatchAudit $entry 'pass').Status -eq 'unknown') 'no monitor evidence'
     Write-ClaudeWatchStatus $mockTarget watching
-    Assert-Watch ((Get-ClaudeWatchAudit $entry 'pass').Status -eq 'pass') 'recent sample bound to the live process'
+    $verified=Get-ClaudeWatchAudit $entry 'pass'
+    Assert-Watch ($verified.Status -eq 'pass' -and $verified.Proof.phase -eq 'watching' -and
+        $verified.Proof.browser -eq $mockTarget.ProcessId -and $verified.Proof.watcher -eq $PID) 'current proof bound to this monitor and browser'
     $mockTarget.ProcessId++
-    Assert-Watch ((Get-ClaudeWatchAudit $entry 'pass').Status -eq 'unknown') 'different Firefox cannot inherit evidence'
+    $mismatch=Get-ClaudeWatchAudit $entry 'pass'
+    Assert-Watch ($mismatch.Status -eq 'unknown' -and $null -eq $mismatch.Proof) 'different Firefox cannot inherit evidence'
     $mockTarget.ProcessId--
     $state=Read-ClaudeWatchFile status
     $state.utc-=30
@@ -33,8 +36,17 @@ try{
     Assert-Watch ((Get-ClaudeWatchAudit $entry 'pass').Status -eq 'unknown') 'pending upstream'
     Write-ClaudeWatchStatus $mockTarget closing
     Assert-Watch ((Get-ClaudeWatchAudit $entry 'pass').Status -eq 'review') 'closing not green'
+    Write-ClaudeWatchStatus $mockTarget watching
+    $bad=Read-ClaudeWatchFile status
+    $bad.browser=$true
+    Write-ClaudePrivateState (Get-ClaudeWatchFile status) $bad
+    Assert-Watch ((Get-ClaudeWatchAudit $entry 'pass').Status -eq 'unknown') 'malformed identity is rejected'
+    Write-ClaudeWatchStatus $mockTarget watching
     Set-ClaudeWatchMode $false
     Assert-Watch ((Get-ClaudeWatchMode) -eq 'off') 'disabled on disk'
+    $inactive=Get-ClaudeWatchAudit $entry 'pass'
+    Assert-Watch ($inactive.Status -eq 'unknown' -and $null -eq $inactive.Proof) 'disabled while running cannot inherit proof'
+    Assert-Watch ((Get-ClaudeWatchAudit $entry 'info').Status -eq 'info') 'disabled while idle is informational'
     Write-ClaudePrivateState (Get-ClaudeWatchFile settings) @{schema=1;enabled='true'}
     Assert-Watch ((Get-ClaudeWatchMode) -eq 'invalid') 'non-boolean setting never enables monitoring'
 }finally{
@@ -58,6 +70,7 @@ function Request-ClaudeSafeClose($Target){
     if($Target -ne $mockTarget){throw 'Unexpected target'}
     $sim.closeAt=$sim.ElapsedMilliseconds
     $sim.calls++
+    if($sim.ElapsedMilliseconds -lt $sim.visibleAt){return 'pending'}
     return $sim.result
 }
 function Show-ClaudeWatchNotice([string]$Text){$sim.notice=$Text}
@@ -67,7 +80,7 @@ function Receive-ClaudeWatchHeartbeat($Worker,$Pending) {
     return 'reachable'
 }
 function New-WatchFixture {
-    $script:sim=@{ElapsedMilliseconds=0;dropAt=99999;disableAt=99999;end=33000;result='requested'
+    $script:sim=@{ElapsedMilliseconds=0;dropAt=99999;disableAt=99999;end=33000;result='requested';visibleAt=0
         replies=@();calls=0;read=0;starts=0;delayed=$false;unreadable=$false;notice='';session='idle';warned=0}
 }
 $fakeWorker=[pscustomobject]@{}
@@ -78,6 +91,26 @@ $sim.dropAt=100
 Invoke-WatchFixture
 Assert-Watch ($sim.calls -eq 1 -and $sim.closeAt -lt 1100 -and $sim.starts -eq 0) 'port lost before first heartbeat'
 Assert-Watch ($sim.notice -match '未确认') 'unsaved dialog not reported as closed'
+New-WatchFixture
+$sim.dropAt=0;$sim.visibleAt=700;$sim.end=1000
+Invoke-WatchFixture
+Assert-Watch ($sim.calls -eq 4 -and $sim.closeAt -eq 750 -and $sim.notice -match '已关闭本次') 'startup loss before first window retries until visible'
+New-WatchFixture
+$sim.dropAt=0;$sim.visibleAt=99999
+Invoke-WatchFixture
+Assert-Watch ($sim.calls -gt 1 -and $sim.closeAt -eq 10000 -and $sim.notice -match '手动关闭') 'no window retry is bounded'
+New-WatchFixture
+$sim.dropAt=0;$sim.visibleAt=700;$sim.result='blocked'
+Invoke-WatchFixture
+Assert-Watch ($sim.calls -eq 4 -and $sim.closeAt -eq 750 -and $sim.notice -match '手动关闭') 'blocked or partial delivery is not repeated'
+New-WatchFixture
+$sim.dropAt=0;$sim.visibleAt=700;$sim.disableAt=500
+Invoke-WatchFixture
+Assert-Watch ($sim.calls -eq 2 -and $sim.closeAt -eq 250 -and -not $sim.notice) 'opt-out cancels pending requests'
+New-WatchFixture
+$sim.dropAt=0;$sim.visibleAt=500;$sim.result='unverified'
+Invoke-WatchFixture
+Assert-Watch ($sim.calls -eq 3 -and $sim.closeAt -eq 500 -and $sim.notice -match '手动关闭') 'changed identity stops startup retries'
 New-WatchFixture
 $sim.delayed=$true;$sim.dropAt=5800
 Invoke-WatchFixture
@@ -130,7 +163,8 @@ Invoke-WatchFixture
 Assert-Watch ($sim.calls -eq 1 -and $sim.notice -match '已关闭本次') 'positive exit observation'
 
 $source=[IO.File]::ReadAllText((Join-Path $dir 'Open-ClaudeSafe.ps1'))
-Assert-Watch ($source.IndexOf('if ($CheckOnly) {return $report}') -lt $source.IndexOf('New-ClaudeWatchWorker') -and
+Assert-Watch ($source.IndexOf('Get-ClaudeWatchRoute') -gt 0 -and
+    $source.IndexOf('Get-ClaudeWatchRoute') -lt $source.IndexOf('New-ClaudeWatchWorker') -and
     $source.IndexOf('Test-ClaudeWatchBaseline') -lt $source.IndexOf('Start-Process')) 'preflight before browser'
 Assert-Watch ($source -match '\$mode=if\(\$LocalCheck\)' -and $source -match 'if\(-not \$WatchExisting\)') 'local check and attach are separate'
 Assert-Watch ($source -notmatch 'Stop-Process|\.Kill\(|taskkill|Restart-') 'no force, no restart'

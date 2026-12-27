@@ -134,9 +134,16 @@ Assert-MockedEgress $report 'unknown' 1 'read exception never becomes manual or 
 $report=New-EgressReport
 $script:fixtureIo.listenerOk=$false
 Assert-MockedEgress $report 'unknown' 0 'changed listener does not issue a request'
+Assert-EgressCase (($report.checks|Where-Object id -eq 'proxy-listener').status -eq 'review') 'revoke listener before request'
 $report=New-EgressReport
 $script:fixtureIo.changed=$true
 Assert-MockedEgress $report 'unknown' 1 'listener changed during request invalidates result'
+Assert-EgressCase (($report.checks|Where-Object id -eq 'proxy-listener').status -eq 'review') 'revoke listener after request'
+$report=New-EgressReport
+$script:fixtureIo.changed=$true
+$script:fixtureIo.fail=$true
+Assert-MockedEgress $report 'unknown' 1 'listener disappears during request failure'
+Assert-EgressCase (($report.checks|Where-Object id -eq 'proxy-listener').status -eq 'review') 'revoke listener after exception'
 $report=New-EgressReport
 $output=@(Invoke-ClaudePublicEgress -Report $report -ExpectedCountry '')
 $item=$report.checks | Where-Object id -eq 'public-egress'

@@ -7,6 +7,7 @@ param(
 
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'ClaudeSafetyState.ps1')
+. (Join-Path $PSScriptRoot 'Collector.Common.ps1')
 . (Join-Path $PSScriptRoot 'DevicePreset.ps1')
 . (Join-Path $PSScriptRoot 'ClaudeSafeWatch.ps1')
 if(-not $SelfTest){
@@ -160,45 +161,117 @@ function Get-LampDescription([string]$status){
 
 # Full dashboard. It is created once but remains hidden until the user asks for details.
 $window=New-Object Windows.Window
-$window.Title='Claude 安心检查 · 完整界面'
-$window.MinWidth=750
-$window.Width=[math]::Min(980.0,[Windows.SystemParameters]::WorkArea.Width)
-$window.Background=Get-Brush '#11151C'
+$window.Title='Claude 安心灯'
+$window.MinWidth=514
+$window.Width=[math]::Min(640.0,[Windows.SystemParameters]::WorkArea.Width)
+$window.Background=Get-Brush '#10141C'
+$window.FontFamily='Microsoft YaHei UI'
+$window.UseLayoutRounding=$true
 $window.WindowStartupLocation='CenterScreen'
-
-$root=New-Object Windows.Controls.DockPanel; $root.Margin='16,12,8,6'; $window.Content=$root
-$header=New-Object Windows.Controls.StackPanel; [Windows.Controls.DockPanel]::SetDock($header,'Top'); $root.Children.Add($header)|Out-Null
-$titleRow=New-Object Windows.Controls.DockPanel; $titleRow.Margin='0,0,8,8'; $header.Children.Add($titleRow)|Out-Null
-$chatOnlyBox=New-Object Windows.Controls.CheckBox; $chatOnlyBox.Content='只用网页聊天'; $chatOnlyBox.IsChecked=[bool]$script:lightPreferences.chatOnly
-$chatOnlyBox.VerticalAlignment='Center'; $chatOnlyBox.Margin='10,0,0,0'; $chatOnlyBox.Foreground=Get-Brush '#D7DCE3'
-$chatOnlyBox.ToolTip='仅看设备、浏览器、网络与隐私。取消勾选可恢复完整检查。切换只触发本机复查。'
-[Windows.Controls.DockPanel]::SetDock($chatOnlyBox,'Right'); $titleRow.Children.Add($chatOnlyBox)|Out-Null
-$title=New-Object Windows.Controls.TextBlock; $title.Text='Claude 安心检查'; $title.FontSize=24; $title.FontWeight='SemiBold'; $title.Foreground='White'; $titleRow.Children.Add($title)|Out-Null
-$subtitle=New-Object Windows.Controls.TextBlock; $subtitle.Text='绿灯有证据，红灯需处理，灰灯未知或不适用'; $subtitle.Margin='16,0,0,0'; $subtitle.VerticalAlignment='Center'; $subtitle.Foreground=Get-Brush '#AEB7C4'; $titleRow.Children.Add($subtitle)|Out-Null
-$subtitle.TextTrimming='CharacterEllipsis'
-$toolbar=New-Object Windows.Controls.StackPanel; $toolbar.Orientation='Horizontal'; $header.Children.Add($toolbar)|Out-Null
-$refresh=New-DashboardButton; $refresh.Content='重新检查'; $refresh.Padding='18,7'; $refresh.Margin='0,0,12,10'; $refresh.Background=Get-Brush '#6256DC'; $refresh.Foreground='White'; $refresh.BorderThickness=0; $toolbar.Children.Add($refresh)|Out-Null
-$autoRefresh=New-Object Windows.Controls.CheckBox; $autoRefresh.Content='每 60 秒自动复查'; $autoRefresh.IsChecked=$script:lightPreferences.autoRefresh; $autoRefresh.VerticalAlignment='Center'; $autoRefresh.Margin='0,0,18,10'; $autoRefresh.Foreground=Get-Brush '#D7DCE3'; $toolbar.Children.Add($autoRefresh)|Out-Null
-$autoRefresh.ToolTip='每分钟检查本机。取消勾选会暂停定时联网，已开始的检查会完成。'
-$compact=New-Object Windows.Controls.CheckBox; $compact.Content='紧凑悬浮窗'; $compact.IsChecked=$script:lightPreferences.compact; $compact.VerticalAlignment='Center'; $compact.Margin='0,0,18,10'; $compact.Foreground=Get-Brush '#D7DCE3'; $toolbar.Children.Add($compact)|Out-Null
-function New-ToolbarButton([string]$caption){
-    $b=New-DashboardButton; $b.Content=$caption; $b.Padding='12,6'; $b.Margin='0,0,8,10'
-    $b.Background=Get-Brush '#2A3442'; $b.Foreground='White'; $b.BorderThickness=0
-    $toolbar.Children.Add($b)|Out-Null
+$script:openItems=@{}
+$script:detailScroll=$null
+$script:showOtherNetworkRows=$false
+$script:iconPaths=@{
+    '设备环境'='M4,4 H20 Q22,4 22,6 V16 Q22,18 20,18 H4 Q2,18 2,16 V6 Q2,4 4,4 Z M12,18 V21 M7,21 H17'
+    '浏览器隔离'='M5,3 H19 Q22,3 22,6 V18 Q22,21 19,21 H5 Q2,21 2,18 V6 Q2,3 5,3 Z M2,9 H22 M5.5,6 H6 M9,6 H9.5'
+    '网络链路'='M2,12 A10,10 0 1 0 22,12 A10,10 0 1 0 2,12 Z M2,12 H22 M12,2 C6,7 6,17 12,22 C18,17 18,7 12,2 Z'
+    '定位权限'='M12,2 L21,5 V11 Q21,18 12,22 Q3,18 3,11 V5 Z M8,12 L11,15 L16,9'
+    '账号与付款'='M12,2 A4.5,4.5 0 1 0 12,11 A4.5,4.5 0 1 0 12,2 M3,21 Q3,15 12,15 Q21,15 21,21'
+    'Claude Code'='M7,6 L1,12 L7,18 M17,6 L23,12 L17,18 M14,3 L10,21'
+    '第三方内容'='M8,1 V6 M16,1 V6 M4,6 H20 V10 Q20,17 12,17 Q4,17 4,10 Z M12,17 V22'
+    '设置'='M10,2 L14,2 L15,5 L17,6 L20,5 L22,9 L20,11 V13 L22,15 L20,19 L17,18 L15,19 L14,22 L10,22 L9,19 L7,18 L4,19 L2,15 L4,13 V11 L2,9 L4,5 L7,6 L9,5 Z M12,8.5 A3.5,3.5 0 1 0 12,15.5 A3.5,3.5 0 1 0 12,8.5'
+    '灯色记录'='M2,10 A10,10 0 1 1 4,18 M2,4 V10 H8 M12,7 V12 L16,14'
+    '断线实测'='M3,3 L21,21 M5,8 L3,10 Q1,14 5,18 L6,19 Q10,23 14,21 L16,19 M10,5 L14,1 M16,10 L21,5 M9,3 L21,15 M6,18 L2,22'
+    '使用前后'='M2,4 Q7,2 12,5 Q17,2 22,4 V20 Q17,18 12,21 Q7,18 2,20 Z M12,5 V21'
+    '返回'='M20,12 H4 M11,5 L4,12 L11,19'
+}
+function New-LightIcon([string]$Key,[double]$Size,[string]$Color){
+    $path=New-Object Windows.Shapes.Path
+    $path.Data=[Windows.Media.Geometry]::Parse($script:iconPaths[$Key])
+    $path.Stroke=Get-Brush $Color; $path.Stretch='Uniform'
+    $path.StrokeThickness=1.65; $path.StrokeLineJoin='Round'; $path.StrokeStartLineCap=$path.StrokeEndLineCap='Round'
+    $path.Width=$path.Height=$Size; $path.VerticalAlignment='Center'
+    return $path
+}
+function New-LightText([string]$Text,[int]$Size,[string]$Color){
+    $label=New-Object Windows.Controls.TextBlock
+    $label.Text=$Text; $label.FontSize=$Size; $label.Foreground=Get-Brush $Color
+    $label.TextTrimming='CharacterEllipsis'; $label.VerticalAlignment='Center'
+    return $label
+}
+function New-LightButton([string]$Name,[bool]$IconOnly=$false){
+    $b=New-DashboardButton; $b.Background=[Windows.Media.Brushes]::Transparent
+    $b.Height=34; $b.Padding='9,4'; $b.Cursor='Hand'
+    [Windows.Automation.AutomationProperties]::SetName($b,$Name)
+    $line=New-Object Windows.Controls.StackPanel; $line.Orientation='Horizontal'
+    $icon=New-LightIcon $Name 16 '#B6C3D8'; $null=$line.Children.Add($icon)
+    if(-not $IconOnly){
+        $label=New-LightText $Name 13 '#CCD4E1'; $label.Margin='7,0,0,0'; $null=$line.Children.Add($label)
+    }
+    $b.Content=$line; $b.ToolTip=$Name
+    $b.Add_IsEnabledChanged({param($sender,$eventArgs) $sender.Opacity=if($sender.IsEnabled){1}else{.72}})
     return $b
 }
-$historyButton=New-ToolbarButton '灯色记录'
-$testButton=New-ToolbarButton '断线实测…'
-$testButton.ToolTip='先查看范围及提示，准备好后才会启动测试。'
-$testButton.IsEnabled=$false
-$guideButton=New-ToolbarButton '使用前后'
-$guideButton.ToolTip='查看连接、外链核对与退出顺序。打开说明不会启动检测。'
-$summary=New-Object Windows.Controls.TextBlock; $summary.FontSize=14; $summary.Margin='0,0,0,9'; $summary.Foreground='White'; $summary.TextWrapping='Wrap'; $header.Children.Add($summary)|Out-Null
-$cards=New-Object Windows.Controls.Primitives.UniformGrid; $cards.Columns=2; $root.Children.Add($cards)|Out-Null
+$root=New-Object Windows.Controls.DockPanel; $root.Margin='16,17,16,11'; $window.Content=$root
+$header=New-Object Windows.Controls.StackPanel; [Windows.Controls.DockPanel]::SetDock($header,'Top'); $null=$root.Children.Add($header)
+$titleRow=New-Object Windows.Controls.DockPanel; $titleRow.Margin='5,0,5,13'; $null=$header.Children.Add($titleRow)
+$settingsButton=New-LightButton '设置' $true
+$settingsButton.Margin='9,0,0,0'; $settingsButton.VerticalAlignment='Center'
+$settingsButton.Background=Get-Brush '#232B39'
+[Windows.Controls.DockPanel]::SetDock($settingsButton,'Right'); $null=$titleRow.Children.Add($settingsButton)
+$refresh=New-DashboardButton; $refresh.Content='重新检查'; $refresh.Height=34; $refresh.Width=93
+$refresh.FontSize=13; $refresh.FontWeight='SemiBold'; $refresh.Cursor='Hand'
+$refresh.VerticalAlignment='Center'; $refresh.Background=Get-Brush '#6354D9'; $refresh.Foreground='White'
+[Windows.Controls.DockPanel]::SetDock($refresh,'Right'); $null=$titleRow.Children.Add($refresh)
+$headingBox=New-Object Windows.Controls.StackPanel; $null=$titleRow.Children.Add($headingBox)
+$summary=New-LightText '正在检查' 21 '#F3F6FC'; $summary.FontWeight='SemiBold'; $null=$headingBox.Children.Add($summary)
+$subtitle=New-LightText '' 12 '#AAB6C9'; $subtitle.Margin='0,4,0,0'; $null=$headingBox.Children.Add($subtitle)
+$noticeLine=New-LightText '' 13 '#FFCA89'; $noticeLine.TextWrapping='Wrap'; $noticeLine.Margin='5,0,5,10'
+$noticeLine.Visibility='Collapsed'; $null=$header.Children.Add($noticeLine)
+
+$toolbar=New-Object Windows.Controls.StackPanel; $toolbar.Orientation='Horizontal'; $toolbar.HorizontalAlignment='Center'
+$toolbar.Margin='0,8,0,0'; [Windows.Controls.DockPanel]::SetDock($toolbar,'Bottom'); $null=$root.Children.Add($toolbar)
+$historyButton=New-LightButton '灯色记录'
+$testButton=New-LightButton '断线实测'; $testButton.Margin='12,0'
+$testButton.ToolTip='先查看提示，确认后再启动测试。'; $testButton.IsEnabled=$false
+$guideButton=New-LightButton '使用前后'
+foreach($b in $historyButton,$testButton,$guideButton){$null=$toolbar.Children.Add($b)}
+
+$contentArea=New-Object Windows.Controls.Grid; $null=$root.Children.Add($contentArea)
+$cards=New-Object Windows.Controls.Primitives.UniformGrid; $cards.Columns=2; $null=$contentArea.Children.Add($cards)
+$settingsPanel=New-Object Windows.Controls.StackPanel; $settingsPanel.Visibility='Collapsed'; $settingsPanel.Margin='6,0'
+$null=$contentArea.Children.Add($settingsPanel)
+function Add-LightSetting([string]$caption,[string]$key,[string]$hint){
+    $box=New-Object Windows.Controls.CheckBox; $box.Content=$caption
+    $box.IsChecked=[bool]$script:lightPreferences[$key]; $box.ToolTip=$hint
+    $box.Foreground=Get-Brush '#E4EAF5'; $box.FontSize=14; $box.Cursor='Hand'
+    $box.VerticalContentAlignment='Center'; $box.Padding='9,0,0,0'; $box.Margin='14,10'
+    $surface=New-Object Windows.Controls.Border; $surface.CornerRadius=8; $surface.Background=Get-Brush '#1C2432'
+    $surface.Margin='0,0,0,6'; $surface.Child=$box; $null=$settingsPanel.Children.Add($surface)
+    return $box
+}
+$chatOnlyBox=Add-LightSetting '只用网页聊天' 'chatOnly' '显示 4 项，取消可恢复全部 7 项。切换时只复查本机。'
+$autoRefresh=Add-LightSetting '每 60 秒自动复查' 'autoRefresh' '关闭后暂停定时联网。独立的断线关窗监控不受影响。'
+$compact=Add-LightSetting '紧凑悬浮窗' 'compact' '只显示指示灯，仍然可以拖动。'
+$settingsNote=New-LightText '' 12 '#AAB6C9'; $settingsNote.Margin='3,3'; $settingsNote.TextWrapping='Wrap'
+$null=$settingsPanel.Children.Add($settingsNote)
+function Set-LightSettingsPanel([bool]$Open){
+    $cards.Visibility=if($Open){'Collapsed'}else{'Visible'}
+    $settingsPanel.Visibility=if($Open){'Visible'}else{'Collapsed'}
+    $name=if($Open){'返回'}else{'设置'}
+    $settingsButton.Content=New-LightIcon $name 16 '#D0DAEB'
+    $settingsButton.ToolTip=$name
+    [Windows.Automation.AutomationProperties]::SetName($settingsButton,$name)
+    Update-FullDashboard
+}
+$settingsButton.Add_Click({Set-LightSettingsPanel ($settingsPanel.Visibility -ne 'Visible')})
+$window.Add_PreviewKeyDown({param($sender,$e)
+    if($e.Key -eq 'Escape' -and $settingsPanel.Visibility -eq 'Visible'){Set-LightSettingsPanel $false; $e.Handled=$true}
+})
 
 $script:guideSteps=[ordered]@{
-    '1   先选范围，再看网络'='「只用网页聊天」只显示设备、浏览器、网络和隐私四盏灯。取消勾选即可恢复七盏灯。连接 DigiLink 后点「重新检查」，核对代理、防火墙与专用配置。'
-    '2   按需查出口'='打开「网络链路 → 公网出口」，可单次检测，或勾选「每 5 分钟自动深度检测」。会记住本机选择。主界面取消自动复查可暂停。检测网站会看到测试出口，bash.ws 还可见 DNS 解析器。'
+    '1   先选范围，再看网络'='在「设置」里勾选「只用网页聊天」只显示设备、浏览器、网络和隐私四盏灯。取消勾选即可恢复七盏灯。连接 DigiLink 后点「重新检查」，核对代理、防火墙与专用配置。'
+    '2   按需查出口'='打开「网络链路 → 公网出口」，可单次检测，或勾选「每 5 分钟自动深度检测」。会记住本机选择。在「设置」里取消自动复查可暂停。检测网站会看到测试出口，bash.ws 还可见 DNS 解析器。'
     '3   检查后再进入 Claude'='双击「Claude 安心使用」，先看第三方 IP 检测页。核对出口、DNS、WebRTC 和安心灯，有异常先停下。确认后在同一窗口按 Ctrl+L 输入 claude.ai。外部链接可在「浏览器隔离」中测试，用 about:support 核对专用目录。'
     '4   断线时先停用'='在「网络链路 → 断线自动关窗」单独开启。下次从专用入口启动后，端口消失或连续 3 次连接失败会请求关闭专用窗口。请处理未保存提示。做「断线实测」前先保存工作并退出专用 Firefox。'
     '5   用完再断开'='保存工作，关闭 Claude 网页和专用 Firefox，退出仍在运行的 Claude 客户端与 Claude Code，最后再断开 DigiLink。'
@@ -256,7 +329,7 @@ function Get-CheckSchedule([bool]$automatic,[bool]$requested,[bool]$deep=$false)
     if(-not $deep -and $script:browserAuto){return '已包含在深度检测中'}
     if(-not $automatic){return '自动已关'}
     if($script:testProcess){return '断线实测期间已暂停'}
-    if(-not $autoRefresh.IsChecked){return '自动已暂停，请开启主界面的自动复查'}
+    if(-not $autoRefresh.IsChecked){return '自动已暂停，请开启「设置」里的自动复查'}
     if($deep){return '每 5 分钟检测'}
     return '每 60 秒检测'
 }
@@ -293,7 +366,17 @@ function Add-WatchControls($body){
         param($sender,$eventArgs)
         $enabled=$sender.IsChecked -eq $true
         try{
-            if(-not $SelfTest){Set-ClaudeWatchMode $enabled}
+            if(-not $SelfTest){
+                Set-ClaudeWatchMode $enabled
+                # An in-flight worker must not reapply the old choice.
+                if($script:auditRunning){$script:watchInvalidated=$true}
+                if($script:latestReport){
+                    $script:latestReport.watchBinding=''
+                    $null=Revoke-ClaudeStaleWatch $script:latestReport
+                    Update-AllViews
+                }
+                if(-not $script:auditRunning){Run-Audit}
+            }
             $sender.Tag.Text=if($enabled){'已保存。请先保存工作，退出专用窗口，再从「Claude 安心使用」打开。当前窗口不会自动加入。'}else{'已取消。监控将在下一次轮询时停止。防火墙规则和安心灯复查保持不变。'}
         }catch{
             $sender.IsChecked=((Get-ClaudeWatchMode) -eq 'on')
@@ -319,14 +402,35 @@ function Add-EgressControls($body){
             if($code -ne 'US'){[pscustomobject]@{Code=$code;Name="$code · $($regions[$code])"}}
         })
     }
-    $line=New-Object Windows.Controls.WrapPanel; $line.Margin='0,9,0,3'
-    $caption=New-Object Windows.Controls.TextBlock; $caption.Text='预期地区'; $caption.Foreground='White'; $caption.Margin='0,6,7,0'
-    $choice=New-Object Windows.Controls.ComboBox; $choice.Width=148; $choice.Height=30; $choice.Margin='0,0,10,4'
+    $line=New-Object Windows.Controls.WrapPanel; $line.Margin='0,9,0,4'
+    $caption=New-LightText '预期地区' 12 '#BDCADC'; $caption.Margin='0,0,10,3'
+    $null=$line.Children.Add($caption)
+    $choice=New-Object Windows.Controls.ListBox; $choice.MaxHeight=160; $choice.Margin='0,2,0,6'
+    $choice.Background=Get-Brush '#F1F4FC'; $choice.Foreground=Get-Brush '#111827'
     $choice.DisplayMemberPath='Name'; $choice.SelectedValuePath='Code'; $choice.ItemsSource=$script:regionOptions
-    $choice.SelectedValue=$script:egressCountry; $choice.MaxDropDownHeight=295
+    $choice.SelectedValue=$script:egressCountry; $choice.Visibility='Collapsed'
+    $choice.SetValue([Windows.Controls.ScrollViewer]::HorizontalScrollBarVisibilityProperty,[Windows.Controls.ScrollBarVisibility]::Disabled)
+    $options=@('美国 US','仅显示','其他地区')
+    $active=if($script:egressCountry -eq 'US'){0}elseif(-not $script:egressCountry){1}else{2}
+    if($active -eq 2){$options[2]="其他地区 · $($script:egressCountry)"}
+    for($idx=0;$idx -lt $options.Count;$idx++){
+        $opt=New-DashboardButton; $opt.Content=$options[$idx]; $opt.Padding='10,5'; $opt.Margin='0,0,6,3'
+        $opt.Foreground=Get-Brush '#E4EBFF'; $opt.Background=Get-Brush $(if($idx -eq $active){'#5149AE'}else{'#2B3649'})
+        $opt.Cursor='Hand'; $opt.Tag=@{list=$choice;index=$idx}; $opt.IsEnabled=(-not $script:auditRunning -and -not $script:testProcess)
+        $opt.Add_Click({
+            param($sender,$eventArgs)
+            $list=$sender.Tag.list
+            if($sender.Tag.index -lt 2){$list.Visibility='Collapsed';$list.SelectedIndex=$sender.Tag.index}
+            elseif($list.Visibility -eq 'Visible'){$list.Visibility='Collapsed'}
+            else{$list.Visibility='Visible';$list.ScrollIntoView($list.SelectedItem)}
+        })
+        $null=$line.Children.Add($opt)
+    }
+    $null=$body.Children.Add($line); $null=$body.Children.Add($choice)
+    $line=New-Object Windows.Controls.WrapPanel; $line.Margin='0,6,0,3'
     $once=New-DashboardButton; $once.Content='Cloudflare 检查一次'; $once.Padding='12,4'; $once.Margin='0,0,14,4'
     $once.Height=30; $once.Background=Get-Brush '#6256DC'; $once.Foreground='White'; $once.BorderThickness=0
-    $auto=New-Object Windows.Controls.CheckBox; $auto.Content='本次运行自动检查 Cloudflare'; $auto.Foreground='White'
+    $auto=New-Object Windows.Controls.CheckBox; $auto.Content='每分钟自动查 · 仅本次'; $auto.Foreground='White'
     $auto.Margin='0,7,0,4'; $auto.IsChecked=$script:egressAuto
     $once.IsEnabled=$choice.IsEnabled=(-not $script:auditRunning -and -not $script:testProcess)
     if($script:auditRunning -and $script:egressRequested){$once.Content='检查中…'}
@@ -345,12 +449,12 @@ function Add-EgressControls($body){
         $script:egressAuto=($sender.IsChecked -eq $true)
         Update-AllViews
     })
-    foreach($control in $caption,$choice,$once,$auto){$line.Children.Add($control)|Out-Null}
+    foreach($control in $once,$auto){$line.Children.Add($control)|Out-Null}
     $body.Children.Add($line)|Out-Null
     $info=New-Object Windows.Controls.TextBlock; $info.TextWrapping='Wrap'; $info.FontSize=12
     $info.Foreground=Get-Brush '#B6C5DA'; $info.Margin='0,0,0,3'
     $frequency=Get-CheckSchedule $script:egressAuto $script:egressRequested
-    $info.Text="$frequency · 经 DigiLink 查询 Cloudflare，对方可见出口 IP。此项不启动 Firefox。"
+    $info.Text="$frequency · Cloudflare 可见出口 IP。"
     $body.Children.Add($info)|Out-Null
 
     $deepLine=New-Object Windows.Controls.WrapPanel; $deepLine.Margin='0,8,0,3'
@@ -378,7 +482,8 @@ function Add-EgressControls($body){
     $scope=New-Object Windows.Controls.TextBlock; $scope.TextWrapping='Wrap'; $scope.FontSize=12
     $scope.Foreground=Get-Brush '#B6C5DA'; $scope.Margin='0,0,0,3'
     $frequency=Get-CheckSchedule $script:browserAuto $script:browserRequested $true
-    $scope.Text="$frequency · 检查代理、IPv4、IPv6 和 DNS。检测会通过 DigiLink 访问 Cloudflare、IP.SB 和 bash.ws，服务方可见测试出口 IP，bash.ws 还可见 DNS 解析器地址。`n本机会记住深测开关。开启后，安心灯启动时先测一次，此后每 5 分钟复查。取消勾选即可停止后续深测。"
+    $scope.Text="经 DigiLink 访问 Cloudflare、IP.SB 和 bash.ws。三方可见出口 IP，bash.ws 也可见 DNS 解析器。`n自动深测会记住开关，启动时先测一次。"
+    if($script:browserAuto -and $frequency -ne '每 5 分钟检测'){$scope.Text+=" $frequency"}
     $body.Children.Add($scope)|Out-Null
     if($SelfTest){$script:testEgressControls=@{once=$once;auto=$auto;choice=$choice;deep=$deep;deepAuto=$deepAuto}}
 }
@@ -418,6 +523,11 @@ function Merge-EgressResult($report){
     $fresh=@()
     if($report.mode -eq 'browser-network'){$fresh=$script:onlineRows}
     elseif($report.mode -eq 'proxy-egress'){$fresh=$script:proxyRows}
+    # Never splice a partial recheck onto a deep round that signalled an
+    # address change. Even if history has gone missing, require new readings.
+    $previousIp=$script:egressCache['ip-change']
+    if($report.mode -eq 'proxy-egress' -and $previousIp.mode -eq 'browser-network' -and
+       $previousIp.item.status -in 'review','risk'){$alert=$true}
     if($alert -or ($fresh.Count -and $rows['public-egress'].status -ne 'pass')){
         foreach($id in $script:egressCache.Keys){$script:expiredRows[$id]='网络状态改变或出口未通过复核，上次结果已失效。'}
         $script:egressCache.Clear()
@@ -437,7 +547,7 @@ function Merge-EgressResult($report){
                 continue
             }
             $script:egressCache[$id]=@{
-                stamp=[DateTimeOffset]$report.generatedAt;country=$script:egressCountry
+                stamp=[DateTimeOffset]$report.generatedAt;country=$script:egressCountry;mode=$report.mode
                 lifetime=if($script:scheduledDeep -and $report.mode -eq 'browser-network'){360}else{180}
                 profile=$report.profileId;port=$report.proxyPort;owner=$report.listenerPid
                 item=$item.PSObject.Copy()
@@ -573,7 +683,7 @@ function Get-UnverifiedReason($check){
     if($check.id -in 'kill-switch','dns-disconnect-test' -and $check.summary){return $check.summary}
     switch($check.id){
         'external-link-test'{return '默认应用和默认配置无法证明外部链接实际打开了哪个窗口。'}
-        'upstream-loss-test'{return '联网检测能看线路现在是否可用。要验证线路中断时能否绕过代理，还需要一次独立测试。'}
+        'upstream-loss-test'{return $check.summary}
         'kill-switch'{return '当前环境没有有效的断线实测结果。普通复查不会断开连接。'}
         'dns-disconnect-test'{return '尚无有效的断线 DNS 记录。浏览器配置只能说明设置情况。'}
     }
@@ -597,10 +707,24 @@ function Get-FirstConcern($items){
     return $best
 }
 
+function Set-DetailOpen($Toggle,[bool]$Open){
+    $Toggle.Parent.Children[1].Visibility=if($Open){'Visible'}else{'Collapsed'}
+    $Toggle.Content.Children[0].RenderTransform=[Windows.Media.RotateTransform]::new($(if($Open){90}else{0}))
+    [Windows.Automation.AutomationProperties]::SetHelpText($Toggle,$(if($Open){'收起'}else{'展开'}))
+}
+
+function Get-DetailRank($item){
+    if($item.status -in 'review','risk'){return 0}
+    if($item.status -eq 'unknown' -and $item.blocking){return 1}
+    if($item.status -eq 'unknown'){return 2}
+    if($item.id -in 'public-egress','disconnect-close','timezone'){return 3}
+    switch($item.status){'pass'{4} 'info'{5} default{6}}
+}
+
 function Add-DetailCard($panel,$check){
-    $border=New-Object Windows.Controls.Border; $border.Background=Get-Brush '#1B222D'; $border.CornerRadius=8; $border.Padding=12; $border.Margin='0,0,0,9'
+    $border=New-Object Windows.Controls.Border; $border.Background=Get-Brush '#1A2230'; $border.CornerRadius=11; $border.Margin='0,0,3,5'
     $border.Tag=$check.id
-    $body=New-Object Windows.Controls.StackPanel; $border.Child=$body
+    $body=New-Object Windows.Controls.StackPanel
     $label=if(-not $check.automated -and $check.status -eq 'pass'){'人工确认'}elseif($check.source -eq 'probe' -and $check.status -eq 'pass'){'断线实测'}elseif($check.blocking -and $check.status -eq 'unknown'){'关键项未验证'}else{$labels[$check.status]}
     if($check.id -eq 'public-egress' -and $check.source -eq 'egress' -and $check.status -eq 'pass'){$label='地区匹配'}
     if($check.source -eq 'browser-probe' -and $check.status -eq 'pass'){$label='Firefox 实测通过'}
@@ -613,14 +737,58 @@ function Add-DetailCard($panel,$check){
         }
         elseif(-not $check.automated){$label='待本人核对'}
     }
-    $heading=New-Object Windows.Controls.TextBlock; $heading.Text="$label · $($check.title)"; $heading.FontSize=16; $heading.FontWeight='SemiBold'; $heading.Foreground=Get-Brush $colors[$check.status]; $heading.TextWrapping='Wrap'; $body.Children.Add($heading)|Out-Null
+    $shortTitles=@{
+        'upstream-loss-test'='上游断线实测';'egress-consistency'='出口地区对比';'ipv6-egress'='IPv6 出口'
+        'ipv4-egress'='IPv4 出口';'ipv6-local'='本机 IPv6';'ip-change'='公网 IP 变化';'kill-switch'='端口关闭实测'
+        'proxy-listener'='DigiLink 端口';'proxy-upstream'='上游线路';'public-egress'='公网出口'
+        'firefox-egress'='Firefox 出口';'dns-egress'='DNS 出口';'firewall-coverage'='防火墙规则'
+        'update-baseline'='程序更新';'disconnect-close'='断线自动关窗'
+    }
+    $name=if($shortTitles.ContainsKey($check.id)){$shortTitles[$check.id]}else{$check.title}
+    $tone=switch($check.status){'pass'{'#51DBA4'}'review'{'#FF8589'}'risk'{'#FF8589'}default{'#B2BED1'}}
+    $label=switch($label){
+        '已验证通过'{'通过'} '断线实测'{'实测通过'} '状态说明'{'说明'} '无法确定'{'未确认'} '需要处理'{'需处理'}
+        '本轮未确认'{'未确认'} '待本人核对'{'待核对'} '等待自动检测'{'待检测'}
+        'Firefox 实测通过'{'实测通过'} '关键项未验证'{'关键项待核对'} default{$label}
+    }
+    if($check.status -eq 'unknown' -and $check.id -eq 'egress-consistency' -and $check.summary -match '([0-4]/4)'){$label="$($Matches[1]) 已测"}
+    if($check.id -eq 'disconnect-close'){
+        $label=if($check.status -eq 'pass'){'监控中'}
+            elseif($check.summary -match '未启用|已关闭'){'未开启'}
+            elseif($check.summary -match '等待从'){'待启动'}
+            elseif($check.summary -match '失联'){'已失联'}
+            elseif($check.status -eq 'unknown'){'待核实'}else{$label}
+    }
+    if($check.status -eq 'na' -and $script:latestReport.chatOnly){$label='已跳过'}
+    $wrapper=New-Object Windows.Controls.StackPanel
+    $border.Child=$wrapper
+    $toggle=New-LightRow "$name，$label" $check.id
+    $toggle.Padding='14,0'; $toggle.MinHeight=45; $toggle.BorderBrush=[Windows.Media.Brushes]::Transparent
+    $toggle.ToolTip=$check.title
+    $chevron=New-LightChevron
+    Add-LightEdge $toggle.Content $chevron 'Right'
+    $state=New-LightText $label 12 $tone; $state.Margin='12,0,0,0'
+    Add-LightEdge $toggle.Content $state 'Right'
+    $dot=New-Object Windows.Shapes.Ellipse; $dot.Fill=Get-Brush $tone; $dot.Height=$dot.Width=8
+    $dot.VerticalAlignment='Center'; $dot.Margin='0,0,12,0'; Add-LightEdge $toggle.Content $dot 'Left'
+    $heading=New-LightText $name 14 '#EEF2F8'; $heading.FontWeight='Medium'; $heading.TextWrapping='Wrap'
+    $heading.Margin='0,8'; $null=$toggle.Content.Children.Add($heading)
+    $null=$wrapper.Children.Add($toggle); $null=$wrapper.Children.Add($body)
+    $body.Margin='34,0,18,14'
+    Set-DetailOpen $toggle ($script:openItems.ContainsKey($check.id))
+    $toggle.Add_Click({
+        param($sender,$e)
+        $expand=-not $script:openItems.ContainsKey($sender.Tag)
+        if($expand){$script:openItems[$sender.Tag]=$true}else{$script:openItems.Remove($sender.Tag)}
+        Set-DetailOpen $sender $expand
+    })
     $desc=New-Object Windows.Controls.TextBlock; $desc.Text=$check.summary; $desc.TextWrapping='Wrap'; $desc.Margin='0,4,0,3'; $desc.Foreground=Get-Brush '#D7DCE3'; $body.Children.Add($desc)|Out-Null
     if($check.status -eq 'unknown'){$desc.Text=Get-UnverifiedReason $check}
     if($check.id -eq 'windows-location' -and -not $check.automated -and $check.status -eq 'pass'){
         $desc.Text='你已确认 Windows「定位服务」总开关为关。其他应用和网站权限单独检查。'
     }
     if($check.id -eq 'webrtc-runtime'){
-        $desc.Text+="`n本地 WebRTC 运行检查使用临时隔离的 Firefox 加载专用设置，不使用已登录的窗口。"
+        $desc.ToolTip='只在隔离的临时 Firefox 中检查 WebRTC。'
     }
     if($script:egressCache.ContainsKey($check.id)){
         $checkedAt=$script:egressCache[$check.id].stamp.ToLocalTime().ToString('HH:mm:ss')
@@ -630,7 +798,8 @@ function Add-DetailCard($panel,$check){
     if($evidence.Count){
         $shown=@($evidence | Select-Object -First 4)
         if($evidence.Count -gt 4){$shown += "……另有 $($evidence.Count-4) 条技术记录"}
-        $ev=New-Object Windows.Controls.TextBlock; $ev.Text=($shown -join "`n"); $ev.TextWrapping='Wrap'; $ev.FontFamily='Consolas'; $ev.FontSize=11; $ev.Foreground=Get-Brush '#8FA0B5'; $body.Children.Add($ev)|Out-Null
+        $ev=New-LightText ($shown -join [Environment]::NewLine) 12 '#ACBAD0'; $ev.TextWrapping='Wrap'
+        $ev.Margin='0,2,0,3'; $null=$body.Children.Add($ev)
     }
     $tip=New-Object Windows.Controls.TextBlock; $tip.Text="建议：$($check.remediation)"; $tip.TextWrapping='Wrap'; $tip.Margin='0,6,0,0'; $tip.Foreground=Get-Brush '#AEB7C4'; $body.Children.Add($tip)|Out-Null
     if($check.status -eq 'unknown'){
@@ -641,14 +810,14 @@ function Add-DetailCard($panel,$check){
     if($check.id -eq 'windows-location' -and -not $check.automated){
         $tip.Text=if($check.status -eq 'pass'){'如果重新开启了定位服务，请取消勾选。'}else{$check.remediation}
     }
+    if((-not $check.automated -and $check.id -ne 'windows-location') -or $check.id -eq 'public-egress' -or
+        ($check.status -in 'pass','info','na' -and $check.automated)){$tip.Visibility='Collapsed'}
     if($check.id -eq 'public-egress'){Add-EgressControls $body}
     if($check.id -eq 'disconnect-close'){Add-WatchControls $body}
     if($check.id -eq 'timezone'){Add-DevicePresetControls $body}
     if($script:latestReport.chatOnly -and $check.status -eq 'na'){
-        $heading.Foreground=Get-Brush $script:skipColor
-        $heading.Text="按需 · 已跳过  $($check.title)"
         if(-not $desc.Text){$desc.Text='仅使用网页聊天时跳过此项目。'}
-        $tip.Text='需要核对时，回到完整界面，取消勾选「只用网页聊天」。'
+        $tip.Text='在「设置」里取消「只用网页聊天」，可查看此项。'
         $panel.Children.Add($border)|Out-Null
         return
     }
@@ -657,6 +826,7 @@ function Add-DetailCard($panel,$check){
         $confirm=New-Object Windows.Controls.CheckBox; $confirm.IsChecked=($check.status -eq 'pass'); $confirm.Margin='0,10,0,0'; $confirm.Foreground=Get-Brush '#D7DCE3'
         $confirmText=New-Object Windows.Controls.TextBlock; $confirmText.Text="我已人工核对并确认：$($check.remediation)"; $confirmText.TextWrapping='Wrap'; $confirm.Content=$confirmText
         if($check.id -eq 'windows-location'){$confirmText.Text='我已在 Windows 设置中确认「定位服务」总开关为关'}
+        if($check.id -eq 'upstream-loss-test'){$confirmText.Text='我已实测，断线前能打开新网页，断线时打不开，恢复后又能打开。'}
         $eligible=Test-ClaudeConfirmationEligible $script:latestReport $check
         $confirm.IsEnabled=$eligible -and -not $script:auditRunning
         $confirm.Tag=$check
@@ -678,7 +848,7 @@ function Add-DetailCard($panel,$check){
             if($record){
                 $when=[DateTimeOffset]::FromUnixTimeSeconds($record.utc).ToLocalTime()
                 "上次人工核对 $($when.ToString('yyyy-MM-dd HH:mm'))，只代表当时环境。切换节点或模式后请撤销并重测。"
-            }else{'只在首次使用和环境改变后核对。没有实际测过请留空。'}
+            }else{'没有实际测过请留空。切换节点或模式后请重新核对。'}
         }
         elseif($record){
             $when=[DateTimeOffset]::FromUnixTimeSeconds($record.utc).ToLocalTime()
@@ -687,6 +857,10 @@ function Add-DetailCard($panel,$check){
             $duration=if($life -eq 86400){'24 小时'}else{'30 天'}
             "此项仅在本机记录人工确认，最长有效期 $duration。环境改变请重新核对。"
         }
+        if($check.id -eq 'upstream-loss-test' -and -not $record -and $script:manualState.lastUpstreamUtc){
+            $prior=[DateTimeOffset]::FromUnixTimeSeconds($script:manualState.lastUpstreamUtc).ToLocalTime()
+            $note="上次核对 $($prior.ToString('yyyy-MM-dd HH:mm'))，本轮未采用。$note"
+        }
         $savedNote=New-Object Windows.Controls.TextBlock; $savedNote.Text=$note; $savedNote.TextWrapping='Wrap'; $savedNote.FontSize=11; $savedNote.Margin='20,3,0,0'; $savedNote.Foreground=Get-Brush '#AEB7C4'; $body.Children.Add($savedNote)|Out-Null
     }
     $panel.Children.Add($border)|Out-Null
@@ -694,6 +868,15 @@ function Add-DetailCard($panel,$check){
 
 function Update-DetailPanel {
     if(-not $script:detailPanel){return}
+    $anchor=$null
+    if($script:detailScroll){
+        foreach($child in $script:detailPanel.Children){
+            if($child.Tag -and $script:openItems.ContainsKey($child.Tag)){
+                $offset=$child.TranslatePoint([Windows.Point]::new(0,0),$script:detailPanel).Y-$script:detailScroll.VerticalOffset
+                if($offset -lt $script:detailScroll.ViewportHeight -and $offset+$child.ActualHeight -gt 0){$anchor=$child.Tag;break}
+            }
+        }
+    }
     $script:detailPanel.Children.Clear()
     if(-not $script:latestReport -or $script:stateMessage -or $script:auditRunning){
         $notice=New-Object Windows.Controls.TextBlock
@@ -703,96 +886,172 @@ function Update-DetailPanel {
     }
     if(-not $script:latestReport){return}
     $items=@($script:latestReport.checks | Where-Object category -eq $script:detailCategory)
-    foreach($item in @($items | Sort-Object @{Expression={if($_.id -in 'public-egress','timezone'){-1}elseif($_.id -eq 'disconnect-close'){-0.5}elseif($_.id -eq 'windows-location' -and -not $_.automated){1.5}else{switch($_.status){'risk'{0};'review'{1};'unknown'{2};'pass'{3};'info'{4};default{5}}}}})){Add-DetailCard $script:detailPanel $item}
+    $sorted=@($items | Sort-Object @{Expression={Get-DetailRank $_}},@{Expression={
+        switch($_.id){'public-egress'{0} 'timezone'{0} 'disconnect-close'{1} 'windows-location'{1} default{2}}
+    }},@{Expression={$_.title}})
+    $other=@()
+    foreach($item in $sorted){
+        if($script:detailCategory -eq '网络链路' -and (Get-DetailRank $item) -gt 3 -and $item.automated){
+            $other+=$item
+        }else{Add-DetailCard $script:detailPanel $item}
+    }
+    if($other.Count){
+        if(@($other|Where-Object {$script:openItems.ContainsKey($_.id)}).Count){$script:showOtherNetworkRows=$true}
+        $more=New-DashboardButton; $more.Background=[Windows.Media.Brushes]::Transparent
+        $more.Height=39; $more.Foreground=Get-Brush '#B7C5DD'; $more.Cursor='Hand'
+        $more.Content=if($script:showOtherNetworkRows){'收起其他项目  ∧'}else{"更多项目（$($other.Count)）  ∨"}
+        $more.Tag=@($other | ForEach-Object {$_.id})
+        $more.Add_Click({
+            param($sender,$e)
+            $script:showOtherNetworkRows=-not $script:showOtherNetworkRows
+            if(-not $script:showOtherNetworkRows){foreach($id in $sender.Tag){$script:openItems.Remove($id)}}
+            Update-DetailPanel
+        })
+        $null=$script:detailPanel.Children.Add($more)
+        if($script:showOtherNetworkRows){foreach($item in $other){Add-DetailCard $script:detailPanel $item}}
+    }
+    if($script:detailScroll -and $anchor){
+        $script:detailScroll.UpdateLayout()
+        $same=$script:detailPanel.Children | Where-Object Tag -eq $anchor | Select-Object -First 1
+        if($same){
+            $y=$same.TranslatePoint([Windows.Point]::new(0,0),$script:detailPanel).Y
+            $script:detailScroll.ScrollToVerticalOffset([math]::Max(0.0,$y-$offset))
+        }
+    }
 }
 
 function Show-CategoryDetails([string]$category){
     $detail=New-Object Windows.Window
-    $detail.Title="$($categoryNames[$category]) · 详细项目"
-    $detail.Width=760; $detail.Height=650; $detail.MinWidth=620; $detail.MinHeight=460
-    $detail.Background=Get-Brush '#11151C'; $detail.WindowStartupLocation='CenterOwner'; $detail.Owner=$window
+    $detail.Title='Claude 安心灯'
+    $detail.MinWidth=570; $detail.MinHeight=190
+    $detail.Width=[math]::Min(648.0,[Windows.SystemParameters]::WorkArea.Width)
+    $detail.Height=[math]::Min(530.0,[Windows.SystemParameters]::WorkArea.Height)
+    $detail.FontFamily='Microsoft YaHei UI'; $detail.UseLayoutRounding=$true
+    $detail.Background=Get-Brush '#10141C'; $detail.WindowStartupLocation='CenterOwner'; $detail.Owner=$window
     $detailRoot=New-Object Windows.Controls.DockPanel; $detailRoot.Margin='18'; $detail.Content=$detailRoot
-    $detailTitle=New-Object Windows.Controls.TextBlock; $detailTitle.Text="$($categoryNames[$category]) · 详细项目"; $detailTitle.FontSize=24; $detailTitle.FontWeight='SemiBold'; $detailTitle.Foreground='White'; $detailTitle.Margin='0,0,0,12'; [Windows.Controls.DockPanel]::SetDock($detailTitle,'Top'); $detailRoot.Children.Add($detailTitle)|Out-Null
+    $detailTitle=New-LightText $categoryNames[$category] 21 '#F3F6FC'
+    $detailTitle.FontWeight='SemiBold'; $detailTitle.Margin='2,0,0,14'; Add-LightEdge $detailRoot $detailTitle 'Top'
     $detailScroll=New-Object Windows.Controls.ScrollViewer; $detailScroll.VerticalScrollBarVisibility='Auto'; $detailScroll.HorizontalScrollBarVisibility='Disabled'; $detailRoot.Children.Add($detailScroll)|Out-Null
     $script:detailPanel=New-Object Windows.Controls.StackPanel; $detailScroll.Content=$script:detailPanel
     $script:detailCategory=$category
-    try{Update-DetailPanel; $detail.ShowDialog()|Out-Null}
-    finally{$script:detailPanel=$null; $script:detailCategory=$null}
+    $script:detailScroll=$detailScroll; $script:openItems.Clear(); $script:showOtherNetworkRows=$false
+    try{
+        Update-DetailPanel
+        $script:detailPanel.Measure([Windows.Size]::new($detail.Width-75,[double]::PositiveInfinity))
+        $detail.Height=[math]::Min($detail.Height,[math]::Max(300.0,125+$script:detailPanel.DesiredSize.Height))
+        $null=$detail.ShowDialog()
+    }
+    finally{$script:detailPanel=$null; $script:detailCategory=$null; $script:detailScroll=$null; $script:openItems.Clear()}
 }
 
+$script:rowTemplate=[Windows.Markup.XamlReader]::Parse(@'
+<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button">
+ <Border Name="Tile" Background="{TemplateBinding Background}" CornerRadius="11" Padding="{TemplateBinding Padding}"
+         BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}" SnapsToDevicePixels="True">
+   <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
+ </Border>
+ <ControlTemplate.Triggers>
+   <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="#252F42"/></Trigger>
+   <Trigger Property="IsPressed" Value="True"><Setter TargetName="Tile" Property="Background" Value="#28334A"/></Trigger>
+   <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="#A6B4FF"/></Trigger>
+ </ControlTemplate.Triggers>
+</ControlTemplate>
+'@)
+function New-LightRow([string]$name,[string]$key){
+    $row=New-Object Windows.Controls.Button
+    $row.Template=$script:rowTemplate; $row.Cursor='Hand'; $row.Tag=$key
+    $row.Background=Get-Brush '#1A2230'; $row.BorderBrush=Get-Brush '#273143'
+    [Windows.Automation.AutomationProperties]::SetName($row,$name)
+    $row.Content=New-Object Windows.Controls.DockPanel
+    return $row
+}
+function Add-LightEdge($panel,$child,[string]$side){
+    [Windows.Controls.DockPanel]::SetDock($child,$side)
+    $null=$panel.Children.Add($child)
+}
+function New-LightChevron {
+    $arrow=New-Object Windows.Shapes.Path; $arrow.Stroke=Get-Brush '#9FAFC7'; $arrow.StrokeThickness=1.6
+    $arrow.Data=[Windows.Media.Geometry]::Parse('M1,1 L6,6 L1,11')
+    $arrow.StrokeLineJoin='Round'; $arrow.VerticalAlignment='Center'; $arrow.Margin='12,0,2,0'
+    $arrow.RenderTransformOrigin='0.5,0.5'
+    return $arrow
+}
 function Add-CategoryCard([string]$category,$items){
-    $risk=@($items | Where-Object status -eq 'risk').Count
-    $review=@($items | Where-Object status -eq 'review').Count
-    $pass=@($items | Where-Object {$_.status -eq 'pass' -and $_.automated}).Count
-    $confirmed=@($items | Where-Object {$_.status -eq 'pass' -and -not $_.automated}).Count
-    $info=@($items | Where-Object status -eq 'info').Count
-    $na=@($items | Where-Object status -eq 'na').Count
-    $manual=@($items | Where-Object {$_.automated -eq $false -and $_.status -eq 'unknown'}).Count
-    $indeterminate=@($items | Where-Object {$_.automated -and $_.status -eq 'unknown'}).Count
-    $action=$risk+$review
-    $lampStatus=Get-LampStatus $items
-    $badgeLabel=if($lampStatus -eq 'risk'){'红灯 · 需要处理'}elseif($lampStatus -eq 'pass' -and $confirmed){'绿灯 · 含人工确认'}elseif($lampStatus -eq 'pass'){'绿灯 · 已验证'}elseif($na -eq $items.Count){'灰灯 · 不适用'}else{'灰灯 · 尚未验证'}
-    $badgeColor=$lampColors[$lampStatus]
-    $resultText=if($action){"发现 $action 项需要处理"}elseif($manual){"有 $manual 项待人工核对"}elseif($indeterminate){"有 $indeterminate 项无法确定"}elseif($confirmed){"含 $confirmed 项人工确认，详情可查有效期"}elseif($pass){'已检查的项目有明确通过证据'}elseif($na -eq $items.Count){'当前环境不使用此功能'}else{'仅完成状态盘点，不作安全结论'}
-    $concern=Get-FirstConcern $items
-    $session=$items | Where-Object id -eq 'firefox-session'
-    if($concern){
-        $resultText="$($concern.title) · $(Get-ActionHint $concern)"
-    }elseif($session){$resultText=$session.summary}
-
-    $border=New-Object Windows.Controls.Border; $border.Background=Get-Brush '#1B222D'; $border.CornerRadius=9; $border.Padding='12,8'; $border.Margin='0,0,8,8'
-    $body=New-Object Windows.Controls.StackPanel; $border.Child=$body
-    $top=New-Object Windows.Controls.DockPanel; $body.Children.Add($top)|Out-Null
-    $badge=New-Object Windows.Controls.Border; $badge.Background=Get-Brush $badgeColor; $badge.CornerRadius=10; $badge.Padding='8,3'; $badge.HorizontalAlignment='Right'; [Windows.Controls.DockPanel]::SetDock($badge,'Right'); $top.Children.Add($badge)|Out-Null
-    $badgeText=New-Object Windows.Controls.TextBlock; $badgeText.Text=$badgeLabel; $badgeText.Foreground='White'; $badgeText.FontWeight='Bold'; $badge.Child=$badgeText
-    $heading=New-Object Windows.Controls.TextBlock; $heading.Text=$categoryNames[$category]; $heading.FontSize=19; $heading.FontWeight='SemiBold'; $heading.Foreground='White'; $top.Children.Add($heading)|Out-Null
-    $heading.ToolTip=$categoryHints[$category]
-    $hint=New-Object Windows.Controls.TextBlock; $hint.Text=$categoryHints[$category]; $hint.TextTrimming='CharacterEllipsis'; $hint.Margin='0,3,0,2'; $hint.Foreground=Get-Brush '#AEB7C4'; $body.Children.Add($hint)|Out-Null
-    if($cards.ActualHeight -lt 118*$cards.Rows){$hint.Visibility='Collapsed'}
-    $result=New-Object Windows.Controls.TextBlock; $result.Text=$resultText; $result.TextTrimming='CharacterEllipsis'; $result.Margin='0,3'; $result.ToolTip=$resultText; $result.Foreground=Get-Brush $(if($action){$badgeColor}else{'#D7DCE3'}); $body.Children.Add($result)|Out-Null
-    $bottom=New-Object Windows.Controls.DockPanel; $body.Children.Add($bottom)|Out-Null
-    $button=New-DashboardButton; $button.Content='查看详情'; $button.Tag=$category; $button.Margin='6,0,0,0'; $button.Padding='10,3'; $button.Background=Get-Brush '#2A3442'; $button.Foreground='White'; $button.BorderThickness=0
-    $button.Add_Click({param($sender,$eventArgs) Show-CategoryDetails ([string]$sender.Tag)})
-    [Windows.Controls.DockPanel]::SetDock($button,'Right'); $bottom.Children.Add($button)|Out-Null
-    $counts=New-Object Windows.Controls.TextBlock; $counts.Text="自动 $pass · 人工 $confirmed · 待核 $manual · 未知 $indeterminate · 说明 $info · 不适用 $na"; $counts.FontSize=11; $counts.TextTrimming='CharacterEllipsis'; $counts.ToolTip=$counts.Text; $counts.VerticalAlignment='Center'; $counts.Foreground=Get-Brush '#AEB7C4'; $bottom.Children.Add($counts)|Out-Null
-    $border.Tag=$hint
-    $cards.Children.Add($border)|Out-Null
+    $status=Get-LampStatus $items
+    $tone=switch($status){'pass'{'#51DBA4'}'risk'{'#FF7F84'}default{'#B3BFD1'}}
+    $count=@($items | Where-Object status -in 'risk','review').Count
+    $waiting=@($items | Where-Object status -eq 'unknown').Count
+    $manual=@($items | Where-Object {$_.status -eq 'pass' -and -not $_.automated}).Count
+    $state=if($count){"$count 项需处理"}elseif($waiting){"$waiting 项待核对"}
+        elseif($status -eq 'pass'){if($manual){'通过 · 含人工确认'}else{'已通过'}}
+        elseif(@($items|Where-Object status -ne 'na').Count){'仅供参考'}else{'不适用'}
+    $card=New-LightRow "$($categoryNames[$category])，$state" $category
+    $card.Margin='5'; $card.Padding='14,6'; $card.MinHeight=72
+    $card.Add_Click({param($sender,$e) Show-CategoryDetails ([string]$sender.Tag)})
+    $card.ToolTip=$categoryHints[$category]
+    $icon=New-Object Windows.Controls.Border
+    $icon.Width=$icon.Height=40; $icon.Margin='0,0,12,0'; $icon.CornerRadius=12
+    $icon.Background=Get-Brush $(switch($status){'pass'{'#163C38'}'risk'{'#462731'}default{'#2D3749'}})
+    $icon.Child=New-LightIcon $category 21 $tone
+    Add-LightEdge $card.Content $icon 'Left'
+    Add-LightEdge $card.Content (New-LightChevron) 'Right'
+    $labelsBox=New-Object Windows.Controls.StackPanel
+    $name=New-LightText $categoryNames[$category] 17 '#F4F6FB'; $name.FontWeight='SemiBold'
+    $null=$labelsBox.Children.Add($name)
+    $line=New-Object Windows.Controls.DockPanel; $line.Margin='0,5,0,0'
+    $dot=New-Object Windows.Shapes.Ellipse; $dot.Width=$dot.Height=7; $dot.Fill=Get-Brush $tone
+    $dot.Margin='0,0,6,0'; $dot.VerticalAlignment='Center'; Add-LightEdge $line $dot 'Left'
+    $null=$line.Children.Add((New-LightText $state 12 $tone))
+    $null=$labelsBox.Children.Add($line)
+    $null=$card.Content.Children.Add($labelsBox)
+    $null=$cards.Children.Add($card)
 }
 
 function Update-FullDashboard {
     $cards.Children.Clear()
-    $online=Get-OnlineNotice
-    $subtitle.Text=if($script:lightPreferences.chatOnly){
-        if($online){"网页聊天 · $online"}else{'仅检查设备、浏览器、网络和隐私'}
-    }elseif($online){$online}else{'绿灯有证据，红灯需处理，灰灯未知或不适用'}
-    $subtitle.ToolTip=$subtitle.Text
-    if(-not $script:latestReport){
-        $summary.Text=$script:auditMessage
-        $summary.Foreground=Get-Brush '#AEB7C4'
-        return
-    }
     $report=$script:latestReport
-    $stamp=([datetime]$report.generatedAt).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss')
-    $red=$report.counts.review+$report.counts.risk
-    $concern=Get-FirstConcern $report.checks
-    $readinessText=if($script:watchAlert){$script:watchAlert}
-        elseif($script:auditRunning){'复查中，当前显示上次结果。'}
-        elseif($concern){
-            $lead=if($red -or $report.readiness -eq 'hold'){'暂缓使用'}else{'待核对'}
-            "$lead · $($categoryNames[$concern.category]) → $($concern.title)  $(Get-ActionHint $concern)"
-        }else{'已核对适用项目，详情可查证据来源。'}
-    $summary.Text="$readinessText $($script:stateMessage)`n自动通过 $($report.counts.pass) · 人工确认 $($report.counts.confirmed) · 待核对 $($report.counts.manual) · 无法确定 $($report.counts.indeterminate) · 需处理 $red   |   $stamp"
-    $hasGray=$false
-    foreach($category in $script:visibleCategories){
-        $items=@($report.checks | Where-Object category -eq $category)
-        if((Get-LampStatus $items) -eq 'unknown'){$hasGray=$true}
-        Add-CategoryCard $category $items
+    $online=Get-OnlineNotice
+    $mode=if($script:lightPreferences.chatOnly){'网页聊天'}else{'完整检查'}
+    $settingsNote.Text=if($online){$online}else{'仅定时检查本机'}
+    if(-not $autoRefresh.IsChecked){$settingsNote.Text='自动复查已暂停'}
+    $noticeLine.Text=(@($script:watchAlert,$script:stateMessage)|Where-Object {$_}) -join '  '
+    $summary.Foreground=Get-Brush '#F3F6FC'
+    $summary.Text='正在检查…'; $summary.ToolTip=$null
+    $subtitle.Text=$mode; $subtitle.ToolTip=$online
+    if($report){
+        $stamp=([datetime]$report.generatedAt).ToLocalTime().ToString('HH:mm:ss')
+        $subtitle.Text="$mode   ·   $stamp"
+        if($script:auditRunning){$subtitle.Text+='   ·   复查中，显示上次结果'}
+        elseif(-not $autoRefresh.IsChecked){$subtitle.Text+='   ·   已暂停'}
+        elseif($script:browserAuto){$subtitle.Text+='   ·   每 5 分钟深测'}
+        elseif($script:egressAuto){$subtitle.Text+='   ·   Cloudflare 自动检测'}
+        $attention=@()
+        foreach($category in $script:visibleCategories){
+            $items=@($report.checks | Where-Object category -eq $category)
+            if(Get-FirstConcern $items){$attention+=$categoryNames[$category]}
+            Add-CategoryCard $category $items
+        }
+        $concern=Get-FirstConcern $report.checks
+        if($script:watchAlert -or $report.readiness -eq 'hold' -or $report.counts.risk -or $report.counts.review){
+            $summary.Foreground=Get-Brush '#FF8389'
+            $summary.Text=if($concern){"暂缓使用 · $($categoryNames[$concern.category])需处理"}else{'请暂缓使用'}
+        }elseif($attention.Count -eq 1){$summary.Text="$($attention[0])待核对"}
+        elseif($attention.Count){$summary.Text="$($attention.Count) 类待核对"}
+        elseif($report.readiness -eq 'proceed-with-limits'){$summary.Text='适用项目已通过'}
+        else{$summary.Text='检查结果待确认'}
+        if($concern){$summary.ToolTip="$($concern.title) · $(Get-ActionHint $concern)"}
+    }elseif(-not $script:auditRunning){
+        $summary.Text='请重新检查'; $noticeLine.Text=$script:auditMessage
     }
-    $summary.Foreground=Get-Brush $(if($red){$lampColors.risk}elseif($hasGray -or $script:auditRunning -or $report.readiness -ne 'proceed-with-limits' -or $script:stateMessage){'#AEB7C4'}else{$lampColors.pass})
+    if($settingsPanel.Visibility -eq 'Visible' -and -not $script:watchAlert -and $report.readiness -ne 'hold'){
+        $summary.Text='设置'
+    }
+    $noticeLine.Visibility=if($noticeLine.Text){'Visible'}else{'Collapsed'}
 }
 
 function Show-FullDashboard {
-    Update-FullDashboard
+    Set-LightSettingsPanel $false
     if(-not $window.IsVisible){$window.Show()}
     if($window.WindowState -eq 'Minimized'){$window.WindowState='Normal'}
     $window.Activate()|Out-Null
@@ -865,8 +1124,8 @@ function Set-DashboardScope {
     }
     $overallDot.Visibility=if($chat){'Collapsed'}else{'Visible'}
     $cards.Rows=[math]::Ceiling($script:visibleCategories.Count/$cards.Columns)
-    $window.MinHeight=if($chat){452}else{588}
-    $height=if($chat){500.0}else{758.0}
+    $window.MinHeight=if($chat){365}else{494}
+    $height=if($chat){394.0}else{580.0}
     $window.Height=[math]::Min($height,[Windows.SystemParameters]::WorkArea.Height)
     Set-LightLayout
 }
@@ -985,13 +1244,16 @@ function Update-AllViews {
     Update-DetailPanel
 }
 
-function Reset-AuditView([string]$message){
+function Reset-AuditView([string]$message,[switch]$DisplayExpired){
     $script:egressCache.Clear()
     $script:latestReport=$null
     $script:auditMessage=$message
-    # Network evidence cannot survive a gap in observations.
+    # Expiry hides the report. The next audit must still match the recorded
+    # environment before it can display any historical confirmation again.
     foreach($id in @('public-egress')+$script:disconnectRows){
+        if($DisplayExpired -and $id -eq 'upstream-loss-test'){continue}
         if($script:manualState.entries.ContainsKey($id)){
+            if($id -eq 'upstream-loss-test'){$script:manualState.lastUpstreamUtc=$script:manualState.entries[$id].utc}
             $script:manualState.entries.Remove($id)
             $script:manualState.dirty=$true
             $script:manualState.expired=$true
@@ -1148,6 +1410,7 @@ function Receive-Audit {
         elseif($listener.status -eq 'review' -and $script:watchPort -gt 0){$script:watchAlert='代理监听异常，请检查 DigiLink。'}
         else{$script:watchAlert=''}
         if($hadAlert -ne [bool]$script:watchAlert){Set-LightLayout}
+        $null=Revoke-ClaudeStaleWatch $report
         Merge-EgressResult $report
         Sync-ClaudeSafetyConfirmations $report $script:manualState
         $script:latestReport=$report
@@ -1162,6 +1425,7 @@ function Receive-Audit {
 
 function Watch-ClaudeListener {
     if($script:shuttingDown -or $SelfTest){return}
+    if(Revoke-ClaudeStaleWatch $script:latestReport){Update-AllViews}
     if($script:testProcess -and $script:testProcess.HasExited){
         $script:testProcess.Dispose()
         $script:testProcess=$null
@@ -1199,6 +1463,9 @@ function Set-ListenerPresence([bool]$present){
     if($present -eq $script:wasListening){return}
     $script:wasListening=$present
     if($script:auditRunning){$script:watchInvalidated=$true}
+    if(-not $present -and -not $script:latestReport -and $script:manualState.entries.ContainsKey('upstream-loss-test')){
+        Reset-AuditView '代理监听已消失，请恢复后复查。'
+    }
     if(-not $present -and $script:latestReport){
         $script:egressCache.Clear()
         $script:watchOwner=0
@@ -1248,7 +1515,7 @@ function Test-AuditFreshness {
     if(-not $script:latestReport){return}
     $age=[DateTimeOffset]::UtcNow - [DateTimeOffset]$script:latestReport.generatedAt
     if($age.TotalSeconds -ge 180 -or $age.TotalSeconds -lt -5){
-        Reset-AuditView '上次检查已超过有效期或系统时间改变，请重新检查。'
+        Reset-AuditView '上次检查已超过有效期或系统时间改变，请重新检查。' -DisplayExpired:($age.TotalSeconds -ge 180)
         return
     }
     if($script:egressCache.Count){
@@ -1294,10 +1561,6 @@ $dragArea.Add_MouseLeftButtonDown({
     }
 })
 $closeFloat.Add_Click({$floating.Close()})
-$cards.Add_SizeChanged({
-    $hintVisibility=if($cards.ActualHeight -lt 118*$cards.Rows){'Collapsed'}else{'Visible'}
-    foreach($card in $cards.Children){if($card.Tag){$card.Tag.Visibility=$hintVisibility}}
-})
 $window.Add_Closing({param($sender,$eventArgs) if(-not $script:shuttingDown){$eventArgs.Cancel=$true; $sender.Hide()}})
 
 Set-DashboardScope
@@ -1323,8 +1586,9 @@ if($SelfTest){
             -not $script:testEgressControls.once.IsEnabled -or -not $script:testEgressControls.deep.IsEnabled){
             throw 'Unexpected network defaults or missing controls'
         }
-        if($script:detailPanel.Children[0].Tag -ne 'public-egress'){throw 'Network controls not first'}
-        if($script:detailPanel.Children[1].Tag -ne 'disconnect-close' -or -not $script:testWatchBox.IsEnabled -or
+        $detailKeys=@($script:detailPanel.Children | ForEach-Object {$_.Tag})
+        if($detailKeys -notcontains 'public-egress'){throw 'Network controls missing'}
+        if($detailKeys -notcontains 'disconnect-close' -or -not $script:testWatchBox.IsEnabled -or
            $script:testWatchBox.IsChecked -or $script:testWatchBox.Tag.Text -notmatch 'Cloudflare'){throw 'Missing watch consent'}
         foreach($setting in $true,$false){
             $script:testWatchBox.IsChecked=$setting
@@ -1380,7 +1644,12 @@ if($SelfTest){
         Sync-ClaudeSafetyConfirmations $script:latestReport $script:manualState
         Update-AllViews
         foreach($checked in $true,$false){
-            $box=$script:detailPanel.Children[0].Child.Children | Where-Object {$_ -is [Windows.Controls.CheckBox]}
+            $locationRow=$script:detailPanel.Children[0].Child
+            if($locationRow.Children[1].Visibility -ne 'Visible'){
+                $locationRow.Children[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+            }
+            if($locationRow.Children[1].Visibility -ne 'Visible'){throw 'Location row did not expand'}
+            $box=$locationRow.Children[1].Children | Where-Object {$_ -is [Windows.Controls.CheckBox]}
             if(-not $box -or -not $box.IsEnabled -or $box.IsChecked -eq $checked -or $box.Content.Text -notmatch '总开关为关'){
                 throw 'Missing or incorrect location checkbox'
             }
@@ -1388,7 +1657,8 @@ if($SelfTest){
             $box.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
             if($script:latestReport.counts.confirmed -ne [int]$checked -or
                ($testRows[4].status -eq 'pass') -ne $checked -or
-               ($script:detailPanel.Children[0].Child.Children[0].Text -match '^人工确认') -ne $checked){
+               $script:detailPanel.Children[0].Child.Children[1].Visibility -ne 'Visible' -or
+               ($script:detailPanel.Children[0].Child.Children[0].Content.Children[1].Text -eq '人工确认') -ne $checked){
                 throw 'Location confirmation did not update the details'
             }
         }
@@ -1397,9 +1667,14 @@ if($SelfTest){
         $testRows[4]=$locationBackup
         Update-ClaudeSafetyReport $script:latestReport
         Update-AllViews
-        $titleRow.Measure([Windows.Size]::new(690,[double]::PositiveInfinity))
-        $titleRow.Arrange([Windows.Rect]::new(0,0,690,$titleRow.DesiredSize.Height))
-        if($cards.Children.Count -ne 4 -or $cards.Rows -ne 2 -or $chatOnlyBox.ActualWidth -lt 75 -or $subtitle.ActualWidth -lt 290 -or
+        Set-LightSettingsPanel $true
+        $settingsPanel.Measure([Windows.Size]::new(455,[double]::PositiveInfinity))
+        $settingsPanel.Arrange([Windows.Rect]::new(0,0,455,$settingsPanel.DesiredSize.Height))
+        if($chatOnlyBox.ActualWidth -lt 130 -or $cards.Visibility -ne 'Collapsed'){throw 'Settings panel clipped'}
+        Set-LightSettingsPanel $false
+        $titleRow.Measure([Windows.Size]::new(455,[double]::PositiveInfinity))
+        $titleRow.Arrange([Windows.Rect]::new(0,0,455,$titleRow.DesiredSize.Height))
+        if($cards.Children.Count -ne 4 -or $cards.Rows -ne 2 -or $cards.Visibility -ne 'Visible' -or $subtitle.ActualWidth -lt 250 -or
            $lampGrid.Columns -ne 4 -or $lampGrid.Children.Count -ne 4 -or $overallDot.Visibility -ne 'Collapsed' -or
            ($lampGrid.Children.Tag -join ',') -ne '设备环境,浏览器隔离,网络链路,定位权限' -or
            $floatState.Text -ne '4 个绿灯' -or (Get-FirstConcern $testRows) -or
@@ -1433,7 +1708,7 @@ if($SelfTest){
         $testRows[0].id='external-link-test'
         $skipPanel=New-Object Windows.Controls.StackPanel
         Add-DetailCard $skipPanel $testRows[0]
-        if(@($skipPanel.Children[0].Child.Children|Where-Object {$_ -is [Windows.Controls.Button]}).Count){throw 'Skipped external test button visible'}
+        if(@($skipPanel.Children[0].Child.Children[1].Children|Where-Object {$_ -is [Windows.Controls.Button]}).Count){throw 'Skipped external test button visible'}
         $script:latestReport=$null
         Update-AllViews
         if($script:lightPreferences.history[0].lamps -cne 'UUUU' -or $lampGrid.Children.Count -ne 4){throw 'Stale chat result retained'}
@@ -1444,8 +1719,28 @@ if($SelfTest){
         $script:latestReport=$initialReport; $script:watchAlert=$initialAlert
         Update-AllViews
         if($cards.Children.Count -ne 7){throw 'Missing full mode cards'}
+        $moreRow=$script:detailPanel.Children | Where-Object {$_ -is [Windows.Controls.Button]} | Select-Object -First 1
+        if($moreRow){
+            $hiddenIds=$moreRow.Tag
+            if(@($initialReport.checks | Where-Object {$_.id -in $hiddenIds -and ($_.status -notin 'info','na','pass' -or -not $_.automated)}).Count){
+                throw 'Network checks requiring attention must stay visible'
+            }
+            $oldCount=$script:detailPanel.Children.Count
+            $moreRow.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+            if($script:detailPanel.Children.Count -ne $oldCount+$hiddenIds.Count){throw 'Missing secondary network items'}
+            $moreRow=$script:detailPanel.Children | Where-Object {$_ -is [Windows.Controls.Button]} | Select-Object -First 1
+            $moreRow.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+            if($script:detailPanel.Children.Count -ne $oldCount){throw 'Cannot collapse secondary items'}
+        }
         'PASS four chat lights and cards, narrow title, compact mode, proxy alert, history, stale data and full mode restoration'
         # Measure at less than the minimum detail window width, including the scroll bar.
+        $exitItem=$script:detailPanel.Children | Where-Object Tag -eq 'public-egress' | Select-Object -First 1
+        if($exitItem.Child.Children[1].Visibility -ne 'Collapsed'){throw 'Details should start collapsed'}
+        $exitItem.Child.Children[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        Update-DetailPanel
+        $exitItem=$script:detailPanel.Children | Where-Object Tag -eq 'public-egress' | Select-Object -First 1
+        if($exitItem.Child.Children[1].Visibility -ne 'Visible'){throw 'Expanded controls lost after refresh'}
+        $script:testEgressControls.choice.Visibility='Visible'
         $script:detailPanel.Measure([Windows.Size]::new(530,[double]::PositiveInfinity))
         $script:detailPanel.Arrange([Windows.Rect]::new(0,0,530,$script:detailPanel.DesiredSize.Height))
         foreach($control in $script:testEgressControls.Values){
@@ -1455,8 +1750,10 @@ if($SelfTest){
         }
         $script:detailCategory='设备环境'
         Update-DetailPanel
-        if($script:detailPanel.Children[0].Tag -ne 'timezone' -or $script:testDeviceControls.remove.IsEnabled -or
+        $zoneItem=$script:detailPanel.Children | Where-Object Tag -eq 'timezone' | Select-Object -First 1
+        if(-not $zoneItem -or $script:testDeviceControls.remove.IsEnabled -or
            $script:testDeviceControls.save.IsEnabled -ne (-not $ConfigPath)){throw 'Device preset controls unavailable or unsafe'}
+        $zoneItem.Child.Children[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
         $remove=$script:testDeviceControls.remove
         $script:detailPanel.Measure([Windows.Size]::new(530,[double]::PositiveInfinity))
         $script:detailPanel.Arrange([Windows.Rect]::new(0,0,530,$script:detailPanel.DesiredSize.Height))
@@ -1517,6 +1814,15 @@ if($SelfTest){
             throw 'Disabling deep schedule failed'
         }
         'PASS deep opt-in, opt-out, 5 minute interval and bounded 6 minute evidence'
+        $mismatch=New-OnlineSample 'browser-network'
+        ($mismatch.checks | Where-Object id -eq 'ip-change').status='review'
+        Merge-EgressResult $mismatch
+        $partial=New-OnlineSample 'proxy-egress'
+        Merge-EgressResult $partial
+        if((Get-LampStatus $partial.checks) -eq 'pass' -or $script:egressCache.ContainsKey('ipv6-egress')){
+            throw 'Partial reading masked a prior deep change'
+        }
+        'PASS simple checks cannot clear browser alerts with stale results'
         Merge-EgressResult (New-OnlineSample 'browser-network')
         $copy=New-OnlineSample 'offline-local'
         foreach($id in 'proxy-layers','proxy-bypass','ipv6-local','firefox-language','external-handler'){
@@ -1576,6 +1882,18 @@ if($SelfTest){
             @($script:lights.Values | Where-Object {$_.Dot.Fill.Color -ne $overallDot.Fill.Color}).Count){
             throw 'Failed refresh retained stale results.'
         }
+        $script:manualState.entries['upstream-loss-test']=@{utc=1700000000L;key='a'*64;id='upstream-loss-test'}
+        $script:latestReport=@{generatedAt=[DateTimeOffset]::UtcNow.AddSeconds(-181)}
+        Test-AuditFreshness
+        if($script:latestReport -or $script:manualState.entries['upstream-loss-test'].utc -ne 1700000000L){
+            throw 'Pausing the display must hide the result without deleting historical evidence'
+        }
+        $script:wasListening=$true
+        Set-ListenerPresence $false
+        if($script:manualState.entries.ContainsKey('upstream-loss-test') -or $script:manualState.lastUpstreamUtc -ne 1700000000L){
+            throw 'Missed listener loss after display expiry'
+        }
+        'PASS display expiry preserves history but a lost listener revokes approval'
         "PASS hidden WPF rendering, $sampleCount checks, seven lights, compact layout, history, alerts, stale data cleared"
     }finally{Stop-AuditChild}
     return

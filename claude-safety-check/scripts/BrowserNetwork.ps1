@@ -28,27 +28,75 @@ function Read-ClaudeBoundRecord([string]$Path){
     return ConvertFrom-Json -InputObject $raw -ErrorAction Stop
 }
 
-# Only DPAPI-protected fingerprints persist. Keep one baseline per test destination
-# and family. A change compares consecutive valid samples, never a missing endpoint.
+# Keep outstanding changes and a random revision with the protected readings.
+# Missing targets never acknowledge a change on a different route.
+function Read-ClaudeAddressHistory([string]$ProfileId){
+    $path=Get-ClaudeAuditPath 'egress-history.json'
+    $record=Read-ClaudeBoundRecord $path
+    $baseline=@{}
+    if(-not $record -or $record.profile -cne $ProfileId){return $baseline}
+    Add-Type -AssemblyName System.Security -ErrorAction Stop
+    $entropy=[Text.Encoding]::UTF8.GetBytes("ClaudeSafety/egress/v1/$ProfileId")
+    $encrypted=[Convert]::FromBase64String($record.payload)
+    $plain=[Security.Cryptography.ProtectedData]::Unprotect($encrypted,$entropy,'CurrentUser')
+    $saved=ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($plain)) -ErrorAction Stop
+    if($saved -isnot [pscustomobject]){throw 'Bad baseline'}
+    foreach($p in $saved.PSObject.Properties){
+        if($p.Value -isnot [string]){throw 'Bad baseline'}
+        if($p.Name -ceq 'revision'){
+            if($p.Value -cnotmatch '\A[0-9a-f]{32}\z'){throw 'Bad revision'}
+        }elseif($p.Name -cmatch '\A(cloudflare|browser|v4|v6)-(4|6|last|pending)\z'){
+            $field=$Matches[2]
+            if(($field -eq 'last' -and $p.Value -notin '4','6') -or
+               ($field -eq 'pending' -and $p.Value -cne '1') -or
+               ($field -in '4','6' -and $p.Value -cnotmatch '\A[0-9a-f]{64}\z')){throw 'Bad baseline'}
+        }else{throw 'Bad baseline'}
+        $baseline[$p.Name]=$p.Value
+    }
+    return $baseline
+}
+
+function Set-ClaudeUpstreamBinding($Report){
+    $item=$Report.checks | Where-Object id -eq 'upstream-loss-test'
+    if(-not $item -or -not $item.confirmationKey){return}
+    $listener=$Report.checks | Where-Object id -eq 'proxy-listener'
+    if($listener -and $listener.status -ne 'pass'){
+        $item.confirmationKey=''
+        $item.summary='代理监听发生变化，请恢复 DigiLink 后重新核对。'
+        return
+    }
+    $ip=$Report.checks | Where-Object id -eq 'ip-change'
+    if($ip.status -in 'review','risk'){
+        $item.confirmationKey=''
+        $item.summary='检测到出口变化，请先复测发生变化的线路，再核对断线保护。'
+        return
+    }
+    try{
+        $history=Read-ClaudeAddressHistory $Report.profileId
+        if($history.revision){
+            $item.confirmationKey=Get-ClaudeContextHash @('upstream-v2',$item.confirmationKey,$history.revision)
+        }
+        if(@($history.Keys | Where-Object {$_ -like '*-pending'}).Count){
+            $item.confirmationKey=''
+            $item.summary='检测到出口变化，请先复测发生变化的线路，再核对断线保护。'
+        }
+    }catch{
+        $item.confirmationKey=''
+        $item.summary='无法核对上次出口记录，请先检查公网出口。'
+    }
+}
+
 function Update-ClaudeAddressHistory($Item,[string]$ProfileId,[hashtable]$Observations){
     if(-not $Observations.Count -or $ProfileId -cnotmatch '\A[a-f0-9]{64}\z'){return}
+    $changed=@()
+    $wasPending=$false
     try{
         Add-Type -AssemblyName System.Security -ErrorAction Stop
         $path=Get-ClaudeAuditPath 'egress-history.json'
-        $record=Read-ClaudeBoundRecord $path
         $entropy=[Text.Encoding]::UTF8.GetBytes("ClaudeSafety/egress/v1/$ProfileId")
-        $baseline=@{}
-        if($record -and $record.profile -ceq $ProfileId){
-            $encrypted=[Convert]::FromBase64String($record.payload)
-            $plain=[Security.Cryptography.ProtectedData]::Unprotect($encrypted,$entropy,'CurrentUser')
-            $saved=ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($plain)) -ErrorAction Stop
-            foreach($p in $saved.PSObject.Properties){
-                if($p.Name -cnotmatch '\A(cloudflare|browser|v4|v6)-(4|6|last)\z' -or
-                   $p.Value -isnot [string] -or $p.Value -cnotmatch '\A([0-9a-f]{64}|4|6)\z'){throw 'Bad baseline'}
-                $baseline[$p.Name]=$p.Value
-            }
-        }
-        $changed=@(); $same=0; $first=0
+        $baseline=Read-ClaudeAddressHistory $ProfileId
+        $wasPending=@($baseline.Keys | Where-Object {$_ -like '*-pending'}).Count -gt 0
+        $same=0; $first=0
         $labels=@{cloudflare='Cloudflare';browser='Firefox';v4='IPv4';v6='IPv6'}
         foreach($name in $Observations.Keys){
             $reading=$Observations[$name]
@@ -57,8 +105,14 @@ function Update-ClaudeAddressHistory($Item,[string]$ProfileId,[hashtable]$Observ
             $id="$name-$($reading.family)"
             $last="$name-last"
             if(($baseline[$last] -and $baseline[$last] -ne [string]$reading.family) -or
-               ($baseline[$id] -and $baseline[$id] -cne $reading.fingerprint)){$changed+=$labels[$name]}
-            elseif($baseline[$id]){$same++}else{$first++}
+               ($baseline[$id] -and $baseline[$id] -cne $reading.fingerprint)){
+                $changed+=$labels[$name]
+                $baseline["$name-pending"]='1'
+                $baseline.revision=[guid]::NewGuid().ToString('N')
+            }elseif($baseline[$id]){
+                $same++
+                $baseline.Remove("$name-pending")
+            }else{$first++}
             $baseline[$id]=$reading.fingerprint
             $baseline[$last]=[string]$reading.family
         }
@@ -67,11 +121,19 @@ function Update-ClaudeAddressHistory($Item,[string]$ProfileId,[hashtable]$Observ
         Write-ClaudePrivateState $path @{profile=$ProfileId;payload=[Convert]::ToBase64String($cipher)}
         $Item.evidence=@("本次新增 $first 个对照，未变 $same 个，变化 $($changed.Count) 个。")
         $Item.remediation='只比较有有效读数的目标。切换节点、动态分配或 IP 协议变化都可能改变结果。'
-        if($changed.Count){$Item.status='review';$Item.summary='与上次有效读数不同，请核对 '+(($changed|Sort-Object) -join '、')}
+        $pending=@(foreach($name in $labels.Keys){if($baseline["$name-pending"]){$labels[$name]}})
+        if($pending.Count){
+            $Item.status='review';$Item.summary='出口曾发生变化，仍需复测 '+(($pending|Sort-Object) -join '、')
+            $Item.remediation=if($pending.Count -eq 1 -and $pending[0] -eq 'Cloudflare'){'核对节点后，重新检查 Cloudflare。'}else{'核对节点后，点「Firefox 深度检测」。'}
+        }
         elseif($first){$Item.status='info';$Item.summary='已为新目标建立本机对照，下次检测时比较变化。'}
         else{$Item.status='pass';$Item.summary='本轮已测目标与各自上次有效地址相同。'}
     }catch{
-        $Item.status='unknown';$Item.summary='未能读取或保存受保护的本机地址对照。'
+        if($changed.Count -or $wasPending){
+            $Item.status='review';$Item.summary='出口曾发生变化，本轮未能保存对照。请检查存储后重新深测。'
+        }else{
+            $Item.status='unknown';$Item.summary='未能读取或保存受保护的本机地址对照。'
+        }
     }
 }
 
@@ -161,10 +223,7 @@ function Reset-ClaudeChangedListener($Rows,[hashtable]$Observed){
         $Rows[$id].summary='检测期间无法继续确认代理，结果已作废。'
         $Rows[$id].evidence=@()
     }
-    if($Rows['proxy-listener'] -and $Rows['proxy-listener'].status -eq 'pass'){
-        $Rows['proxy-listener'].status='review'
-        $Rows['proxy-listener'].summary='检测期间代理监听未通过复核，请检查 DigiLink。'
-    }
+    Reset-ClaudeListenerProof $Rows.Values
     $Observed.Clear()
 }
 
@@ -233,16 +292,19 @@ function Invoke-ClaudeNetworkAudit {
         }
         $rtc.summary='未取得临时 Firefox 自检结果。请核对安装位置和 Codex Python 运行环境。'
         try{Write-ClaudePrivateState $cachePath @{binding=$binding;utc=$now;pending=$true}}catch{}
-        $sample=Start-ClaudeBrowserSample $Entry $Report.proxyPort $live
+        try{
+            $sample=Start-ClaudeBrowserSample $Entry $Report.proxyPort $live
+        }finally{
+            if($live -and -not (Test-ClaudeEgressListener -Port $Report.proxyPort -OwnerId $Report.listenerPid)){
+                Reset-ClaudeChangedListener $rows $observed
+                $live=$false
+            }
+        }
         if($sample.rtc -isnot [bool] -or (Get-ClaudeFileStamp $Entry.FirefoxPath) -ne $BrowserStamp -or
            (Get-ClaudeFileDigest (Join-Path $Entry.ProfilePath 'user.js')) -ne $UserStamp){return}
         Set-ClaudeRuntimeResult $rtc $sample.rtc $now
         try{Write-ClaudePrivateState $cachePath @{binding=$binding;utc=$now;available=$sample.rtc}}catch{}
         if($live -and -not $sample.rtc){
-            if(-not (Test-ClaudeEgressListener -Port $Report.proxyPort -OwnerId $Report.listenerPid)){
-                Reset-ClaudeChangedListener $rows $observed
-                return
-            }
             Set-ClaudeBrowserFindings $rows $sample $observed $ExpectedCountry
         }
     }catch{

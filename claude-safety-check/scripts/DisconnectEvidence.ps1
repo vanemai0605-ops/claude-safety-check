@@ -50,16 +50,21 @@ function Get-ClaudeProbeAssessment($Probe,$Trace) {
     $state=[ordered]@{issue=(Get-ClaudeProbeIssue $Probe $Trace);web='unknown';dns='unknown';traceOk=$false;remote=0;dnsEvents=0;responded=$false}
     if($null -eq $Probe){return [pscustomobject]$state}
     $closed=($Probe.actualPortClosed -is [bool] -and $Probe.actualPortClosed)
-    $state.responded=[bool]($closed -and (($Probe.steps.down_site -eq 'response' -and $Probe.down_siteClosed -eq $true) -or
-                ($Probe.steps.down_dns -eq 'response' -and $Probe.down_dnsClosed -eq $true)))
-    if($state.responded){$state.web='risk'}
-    foreach($field in 'before','after','down_site','down_dns'){
-        if($Probe.steps.$field -isnot [string]){return [pscustomobject]$state}
+    # A missing recovery step prevents a pass but cannot undo an observation
+    # made while the port was confirmed closed before and after the request.
+    foreach($step in 'down_site','down_dns'){
+        $confirmed=$Probe.($step+'Closed')
+        if($closed -and $confirmed -is [bool] -and $confirmed -and
+           $Probe.steps.$step -is [string] -and $Probe.steps.$step -ceq 'response'){$state.responded=$true}
     }
+    if($state.responded){$state.web='risk'}
     if(($Probe.cacheControlCode -isnot [int] -and $Probe.cacheControlCode -isnot [long]) -or $Probe.cacheControlCode -notin 9501,9701,9003){return [pscustomobject]$state}
     $valid=$closed -and $Probe.steps.before -ceq 'response' -and $Probe.steps.after -ceq 'response' -and
         $Probe.steps.down_site -ceq 'failed' -and $Probe.steps.down_dns -ceq 'failed' -and
         -not $Probe.incomplete -and -not $Probe.cancel
+    foreach($field in 'before','after','down_site','down_dns'){
+        if($Probe.steps.$field -isnot [string]){$valid=$false}
+    }
     foreach($field in 'trace','portReopened','down_siteClosed','down_dnsClosed'){
         if($Probe.$field -isnot [bool] -or -not $Probe.$field){$valid=$false}
     }
@@ -110,7 +115,15 @@ function Get-ClaudeProbeAssessment($Probe,$Trace) {
     return [pscustomobject]$state
 }
 
-function Save-ClaudeProbeFindings($Report,$Assessment,[string]$Path=(Get-ClaudeProbePath)) {
+function Get-ClaudeProbeWarning($Assessment) {
+    $warning=''
+    if($Assessment.web -ceq 'risk'){$warning='代理端口关闭时仍收到网页响应。'}
+    elseif($Assessment.web -ceq 'review'){$warning='测试期间观察到临时 Firefox 对外通信，需核对。'}
+    if($Assessment.dns -in 'risk','review'){$warning+='Windows 记录了断线测试域名的 DNS 事件，需核对。'}
+    return $warning
+}
+
+function Save-ClaudeProbeFindings($Report,$Assessment,[string]$Path=(Get-ClaudeProbePath),[switch]$BeforeRecovery) {
     $kill=@($Report.checks | Where-Object id -eq 'kill-switch')
     $dns=@($Report.checks | Where-Object id -eq 'dns-disconnect-test')
     if($kill.Count -ne 1 -or $dns.Count -ne 1 -or $Report.profileId -notmatch '^[a-f0-9]{64}$' -or
@@ -122,6 +135,15 @@ function Save-ClaudeProbeFindings($Report,$Assessment,[string]$Path=(Get-ClaudeP
         webKey=$kill[0].confirmationKey;dnsKey=$dns[0].confirmationKey
         issue=if($Assessment.issue -is [string] -and (Get-ClaudeProbeIssueText $Assessment.issue)){$Assessment.issue}else{''}
         web=$Assessment.web;dns=$Assessment.dns;traceOk=$Assessment.traceOk
+    }
+    # Until the post-test binding is checked, persist only adverse findings.
+    # In particular a DNS alert must not bring along a tentative web pass.
+    if($BeforeRecovery){
+        foreach($field in 'web','dns'){
+            if($record[$field] -notin 'risk','review'){$record[$field]='unknown'}
+        }
+        $record.traceOk=$false
+        if(-not $record.issue){$record.issue='recovery'}
     }
     $dir=[IO.Path]::GetDirectoryName($Path)
     $null=[IO.Directory]::CreateDirectory($dir)
@@ -180,22 +202,27 @@ function Set-ClaudeProbeFindings($Report,[string]$Path=(Get-ClaudeProbePath)) {
         $canPass=$pair -and $r.traceOk -is [bool] -and $r.traceOk -and $r.web -ceq 'pass' -and
             $r.dns -is [string] -and $r.dns -cin 'pass','review','risk','unknown' -and
             $r.issue -is [string] -and $r.issue.Length -eq 0
+        $warning=Get-ClaudeProbeWarning $r
         foreach($check in $Report.checks){
             if($check.status -in 'risk','review' -or $check.id -notin 'kill-switch','dns-disconnect-test'){continue}
-            if($check.confirmationKey -notmatch '\A[a-f0-9]{64}\z'){
-                if($check.status -eq 'unknown'){$check.summary='缺少当前环境信息，不能沿用原记录。请检查 DigiLink 和防火墙。'}
-                continue
-            }
-            if(-not $pair -and $check.status -eq 'unknown'){$check.summary='原记录与当前网络、程序或保护设置不匹配，请重新实测。'}
             $web=$check.id -eq 'kill-switch'
             $key=if($web){$r.webKey}else{$r.dnsKey}
             $status=if($web){$r.web}else{$r.dns}
-            if($key -isnot [string] -or $check.confirmationKey -ne $key -or $status -isnot [string] -or $status -notin 'pass','risk','review','unknown'){continue}
+            $bound=$key -is [string] -and $key -cmatch '\A[a-f0-9]{64}\z' -and $check.confirmationKey -ceq $key
+            if(-not $bound -or (-not $pair -and $status -notin 'risk','review')){
+                if($check.status -eq 'unknown'){
+                    $check.summary=if($check.confirmationKey -notmatch '\A[a-f0-9]{64}\z'){'缺少当前环境信息，不能沿用原记录。请检查 DigiLink 和防火墙。'}
+                        else{'原记录与当前网络、程序或保护设置不匹配，请重新实测。'}
+                    if($warning){$check.summary="上次实测 $stamp · $warning 当前环境未验证。"+$check.summary}
+                }
+                continue
+            }
+            if($status -isnot [string] -or $status -notin 'pass','risk','review','unknown'){continue}
             if($status -eq 'pass' -and -not $canPass){continue}
             $check.status=$status; $check.automated=$true; $check.source='probe'
             $result=if($status -eq 'unknown' -and $message){$message}
                 elseif($status -eq 'unknown'){'测试未完成或证据不足，请重新测试。'}
-                elseif($status -ne 'pass'){'测试时观察到异常，请先核对连接和解析记录。'}
+                elseif($status -ne 'pass'){"$warning$message"}
                 elseif($web){'临时 Firefox 断开后打不开测试页，重连后恢复，未观察到对外发送。'}
                 else{'Windows DNS 跟踪未见测试域名，不能代表代理上游解析路径。'}
             $check.summary="上次实测 $stamp · $result"

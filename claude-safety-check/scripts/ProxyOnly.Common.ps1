@@ -258,6 +258,53 @@ function Test-ProxyOnlyActiveRule($Rule, $Expected) {
     return (($wanted -join ',') -eq ($actual -join ','))
 }
 
+# Use effective firewall profiles only. Never log adapter aliases or network names.
+# An excluded alias without a matching default route may still carry split routes.
+function Get-ProxyOnlyInterfaceStatus([object[]]$Profiles) {
+    $invalid=$Profiles.Count -ne 3
+    $excluded=@{}
+    foreach($name in 'Domain','Private','Public'){
+        $rows=@($Profiles | Where-Object Name -eq $name)
+        if($rows.Count -ne 1){$invalid=$true;continue}
+        $field=$rows[0].PSObject.Properties['DisabledInterfaceAliases']
+        if(-not $field){$invalid=$true;continue}
+        # Property syntax can silently turn a failing getter into a null value.
+        try {$aliases=$field.get_Value()} catch {$invalid=$true;continue}
+        # A present but unset String[] can be null, empty or a single NotConfigured.
+        if($null -eq $aliases){continue}
+        if($aliases -isnot [string] -and $aliases -isnot [array]){$invalid=$true;continue}
+        $values=@($aliases)
+        if($values.Count -eq 1 -and $values[0] -is [string] -and $values[0] -eq 'NotConfigured'){continue}
+        foreach($alias in $values){
+            if($alias -isnot [string] -or [string]::IsNullOrWhiteSpace($alias) -or
+               $alias -eq 'NotConfigured' -or $alias -match '[\x00-\x1f*?]'){$invalid=$true;continue}
+            $excluded[$name]+= @($alias)
+        }
+    }
+    if(-not $excluded.Count){
+        if($invalid){return 'unreadable'}
+        return 'clear'
+    }
+    try {
+        $routes=@(Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop |
+            Where-Object {$_.DestinationPrefix -in '0.0.0.0/0','::/0' -and $_.State -notin 'Dead','Invalid'})
+        $connections=@(Get-NetConnectionProfile -ErrorAction Stop)
+        foreach($route in $routes){
+            if($route.InterfaceIndex -notmatch '^[1-9][0-9]*$' -or $route.InterfaceAlias -isnot [string]){continue}
+            $network=@($connections | Where-Object {$_.InterfaceIndex -eq $route.InterfaceIndex})
+            if($network.Count -ne 1 -or $network[0].InterfaceAlias -ne $route.InterfaceAlias){continue}
+            $category=switch([string]$network[0].NetworkCategory){
+                'DomainAuthenticated' {'Domain'}
+                'Private' {'Private'}
+                'Public' {'Public'}
+                default {''}
+            }
+            if($category -and $route.InterfaceAlias -in $excluded[$category]){return 'excluded'}
+        }
+    } catch {return 'uncertain'}
+    return 'uncertain'
+}
+
 function Get-ProxyOnlyCoverage {
     param([string]$AppId, [object[]]$Plan)
     Assert-ProxyOnlyAppId $AppId
@@ -287,6 +334,8 @@ function Get-ProxyOnlyCoverage {
                 $result.Reasons+="Check $profileName firewall state and local policy merge."
             }
         }
+        $interfaces=Get-ProxyOnlyInterfaceStatus $profiles
+        if($interfaces -eq 'excluded'){$result.Reasons+='An active default route uses an interface excluded from its firewall profile.'}
         $active=@(Get-NetFirewallRule -PolicyStore ActiveStore -TracePolicyStore -Name "ClaudeSafety.ProxyOnly.$AppId.*" -ErrorAction Stop)
         foreach ($item in $Plan) {
             $found=@($active | Where-Object Name -eq $item.Name)
@@ -302,7 +351,9 @@ function Get-ProxyOnlyCoverage {
                 if (@($paths | Where-Object {$_ -notin $result.Programs}).Count) { $result.Reasons+='Directory junction target changed.' }
             } catch { $result.Reasons+='Executable missing, unreadable or moved.' }
         }
-        $result.Status=if($result.Reasons.Count){'review'}else{'pass'}
+        $result.Status=if($result.Reasons.Count){'review'}elseif($interfaces -eq 'clear'){'pass'}else{'unknown'}
+        if($interfaces -eq 'uncertain'){$result.Reasons+='Firewall interface exclusions exist. Coverage of all possible routes is unverified.'}
+        if($interfaces -eq 'unreadable'){$result.Reasons+='Unable to verify effective firewall interface exclusions.'}
     } catch {
         $result.Status='unknown'
         $result.Reasons+='Unable to verify local ownership or effective policy: '+$_.Exception.GetType().Name

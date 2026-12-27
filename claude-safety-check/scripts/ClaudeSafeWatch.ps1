@@ -35,6 +35,12 @@ function Set-ClaudeWatchMode([bool]$Enabled) {
     if((Get-ClaudeWatchMode) -ne $expected){throw '无法确认断线关窗设置，请核对文件权限。'}
 }
 
+# Shared with the interactive disconnect test. Every launcher that can open
+# Firefox takes this lock; read-only preflight is also used by the lock holder.
+function New-ClaudeSafeSessionLock {
+    return [Threading.Mutex]::new($false,'Local\ClaudeSafeSessionWatch')
+}
+
 function Write-ClaudeWatchStatus($Target,[string]$Phase) {
     $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $watcher=[Diagnostics.Process]::GetCurrentProcess()
@@ -48,8 +54,12 @@ function Write-ClaudeWatchStatus($Target,[string]$Phase) {
 function Get-ClaudeWatchAudit($Entry,[string]$Session) {
     $mode=Get-ClaudeWatchMode
     $status='info'
+    $proof=$null
     $summary='未启用自动关窗。安心灯仍会在发现代理端口消失时提醒。'
     if($mode -eq 'invalid'){$status='review';$summary='无法读取关窗设置。请重新设置后复查。'}
+    elseif($mode -eq 'off' -and $Session -eq 'pass'){
+        $status='unknown';$summary='当前专用窗口未启用自动关窗。若断线，请手动关闭专用 Firefox。'
+    }
     elseif($mode -eq 'on'){
         $summary='已开启，等待从「Claude 安心使用」启动专用窗口。'
         if(-not $Entry.Valid -or $Session -in 'unknown','review'){
@@ -58,6 +68,10 @@ function Get-ClaudeWatchAudit($Entry,[string]$Session) {
             $status='unknown';$summary='已开启，尚未确认本窗口正在受监控。请保存工作，退出专用窗口再从「Claude 安心使用」打开。'
             try{
                 $state=Read-ClaudeWatchFile status
+                foreach($key in 'utc','watcher','watchStart','browser','browserStart'){
+                    if(($state.$key -isnot [int] -and $state.$key -isnot [long]) -or $state.$key -le 0){throw 'Identity'}
+                }
+                if($state.phase -isnot [string]){throw 'Phase'}
                 $age=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-[long]$state.utc
                 if($age -lt 0 -or $age -gt 15){throw 'Stale'}
                 $process=[Diagnostics.Process]::GetProcessById([int]$state.watcher)
@@ -69,9 +83,11 @@ function Get-ClaudeWatchAudit($Entry,[string]$Session) {
                 if(-not $target -or $state.browser -ne $target.ProcessId -or $state.browserStart -ne $target.StartTimeUtc.Ticks){throw 'Target'}
                 if($state.phase -ceq 'watching'){
                     $status='pass';$summary='本次复查已核实专用窗口正在受监控。断线时会请求正常关闭。'
+                    $proof=$state
                 }elseif($state.phase -ceq 'degraded'){
                     $summary='监控未能取得完整结果。请暂缓使用，手动关闭专用窗口并检查连接。'
                 }elseif($state.phase -ceq 'waiting'){
+                    $proof=$state
                     $summary='本机端口仍在监控，上游检测暂未通过。'
                 }elseif($state.phase -ceq 'closing'){
                     $status='review';$summary='检测到连接异常，已触发关窗流程。如有提示，请手动处理。'
@@ -79,7 +95,7 @@ function Get-ClaudeWatchAudit($Entry,[string]$Session) {
             }catch{}
         }
     }
-    return [pscustomobject]@{Status=$status;Summary=$summary}
+    return [pscustomobject]@{Status=$status;Summary=$summary;Proof=$proof}
 }
 
 # The original owner is pinned after full firewall and DigiLink verification.
@@ -159,9 +175,20 @@ function Start-ClaudeWatchWarning {
 }
 
 function Invoke-ClaudeWatchClose($Target,[string]$Cause) {
-    if((Get-ClaudeWatchMode) -ne 'on'){return}
     $why=if($Cause -eq 'local'){'DigiLink 本机端口已消失或监听进程已变化。'}else{'经 DigiLink 连接 Cloudflare 连续失败 3 次，也可能是检测站故障。'}
-    $result=Request-ClaudeSafeClose -Target $Target
+    # Retry only if enumeration succeeded and there was no window yet. Every
+    # attempt rechecks the original identity. Never dismiss a prompt, resend
+    # WM_CLOSE after a partial delivery, or rebind to another process.
+    $retryClock=New-ClaudeWatchClock
+    $started=$retryClock.ElapsedMilliseconds
+    do{
+        $mode=Get-ClaudeWatchMode
+        if($mode -eq 'off'){return}
+        if($mode -ne 'on'){throw '无法核实自动关窗授权。'}
+        $result=Request-ClaudeSafeClose -Target $Target
+        if($result -ne 'pending' -or ($retryClock.ElapsedMilliseconds-$started) -ge 10000){break}
+        Start-Sleep -Milliseconds 250
+    }while($true)
     if($result -eq 'gone' -and (Get-ClaudeFirefoxSession $Target.ProfilePath) -in 'idle','other'){return}
     if($result -eq 'requested'){
         for($n=0;$n -lt 12;$n++){

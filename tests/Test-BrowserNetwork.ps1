@@ -147,6 +147,42 @@ try{
     Assert-NetworkCase ($change.status -eq 'pass') 'same sample with one target missing'
     Update-ClaudeAddressHistory $change $profile @{v6=New-Reading 6 'US' 'c'}
     Assert-NetworkCase ($change.status -eq 'review') 'prior target retained across partial readings'
+    $up=[pscustomobject]@{id='upstream-loss-test';confirmationKey='1'*64;summary=''}
+    $bound=[pscustomobject]@{profileId=$profile;checks=@($up)}
+    Set-ClaudeUpstreamBinding $bound
+    Assert-NetworkCase (-not $up.confirmationKey) 'unresolved exit change suspends previous upstream approval'
+    foreach($sample in @(@{cloudflare=New-Reading},@{cloudflare=New-Reading},@{browser=New-Reading})){
+        $change=(New-NetworkRows)['ip-change']
+        Update-ClaudeAddressHistory $change $profile $sample
+        Assert-NetworkCase ($change.status -eq 'review' -and $change.summary.Contains('IPv6')) 'unmeasured IPv6 warning survives simple and incomplete deep rounds'
+    }
+    Update-ClaudeAddressHistory $change $profile @{v6=New-Reading 6 'US' 'c'}
+    Assert-NetworkCase ($change.status -eq 'pass') 'matching IPv6 recheck clears its own warning'
+    $up.confirmationKey='1'*64
+    Set-ClaudeUpstreamBinding $bound
+    $afterChange=$up.confirmationKey
+    Assert-NetworkCase ($afterChange -cmatch '^[a-f0-9]{64}$' -and $afterChange -ne '1'*64) 'old approval cannot return after new address becomes stable'
+    Update-ClaudeAddressHistory $change $profile @{cloudflare=New-Reading}
+    $up.confirmationKey='1'*64
+    Set-ClaudeUpstreamBinding $bound
+    Assert-NetworkCase ($up.confirmationKey -ceq $afterChange) 'unchanged address does not require a fresh manual test'
+    & {
+        function Write-ClaudePrivateState {throw 'fixture disk full'}
+        $change=(New-NetworkRows)['ip-change']
+        Update-ClaudeAddressHistory $change $profile @{browser=New-Reading 4 'US' 'f'}
+        $testUp=[pscustomobject]@{id='upstream-loss-test';confirmationKey='1'*64;summary='';status='unknown'}
+        Set-ClaudeUpstreamBinding @{profileId=$profile;checks=@($testUp,$change)}
+        Assert-NetworkCase ($change.status -eq 'review' -and -not $testUp.confirmationKey) 'failed save cannot hide changed address or renew approval'
+        $rows=New-NetworkRows
+        $rows['proxy-listener']=[pscustomobject]@{id='proxy-listener';status='pass';summary=''}
+        $testUp.confirmationKey='1'*64
+        $rows['upstream-loss-test']=$testUp
+        $rows['dns-disconnect-test']=[pscustomobject]@{id='dns-disconnect-test';status='risk';confirmationKey='a'*64}
+        Reset-ClaudeChangedListener $rows @{}
+        Set-ClaudeUpstreamBinding @{profileId=$profile;checks=$rows.Values}
+        Assert-NetworkCase (-not $testUp.confirmationKey -and $rows['proxy-listener'].status -eq 'review') 'transient listener failure revokes manual approval'
+        Assert-NetworkCase ($rows['dns-disconnect-test'].status -eq 'risk') 'transient listener failure preserves prior risk'
+    }
     Update-ClaudeAddressHistory $change $profile @{browser=New-Reading 6}
     Assert-NetworkCase ($change.status -eq 'review') 'protocol change'
     Update-ClaudeAddressHistory $change ('2'*64) $observed
@@ -154,6 +190,8 @@ try{
     [IO.File]::WriteAllText($history,('{"profile":"'+$profile+'","payload":"invalid"}'))
     Update-ClaudeAddressHistory $change $profile $observed
     Assert-NetworkCase ($change.status -eq 'unknown') 'malformed protected state never passes'
+    Set-ClaudeUpstreamBinding $bound
+    Assert-NetworkCase (-not $up.confirmationKey) 'unreadable history suspends upstream confirmation'
     [IO.File]::Delete($history)
 
     $script:io=@{sample=New-BrowserFixture;changed=$false;noResponse=$false;failed=$false}

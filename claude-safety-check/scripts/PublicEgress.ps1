@@ -85,6 +85,23 @@ function Read-ClaudeEgressTrace {
     }
 }
 
+function Reset-ClaudeListenerProof($Checks){
+    foreach($row in $Checks){
+        if($row.id -eq 'proxy-listener' -and $row.status -eq 'pass'){
+            $row.status='review'
+            $row.summary='检测期间代理监听未通过复核，请检查 DigiLink。'
+        }
+        if($row.id -in 'public-egress','upstream-loss-test','kill-switch','dns-disconnect-test' -and
+           $row.PSObject.Properties['confirmationKey']){
+            $row.confirmationKey=''
+            if($row.status -notin 'risk','review','na'){
+                $row.status='unknown'
+                $row.summary='代理监听发生变化，请恢复 DigiLink 后重新核对。'
+            }
+        }
+    }
+}
+
 function Invoke-ClaudePublicEgress {
     param($Report,[string]$ExpectedCountry,[hashtable]$Observation)
     $row=@($Report.checks|Where-Object id -eq 'public-egress')
@@ -113,13 +130,19 @@ function Invoke-ClaudePublicEgress {
         $mutex=[Threading.Mutex]::new($false,'Local\ClaudeSafeDisconnectProbe')
         try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(-not $held){$item.summary='断线实测或出口查询正在运行，本轮跳过。';return}
-        if(-not (Test-ClaudeEgressListener -Port $Report.proxyPort -OwnerId $Report.listenerPid)){return}
+        if(-not (Test-ClaudeEgressListener -Port $Report.proxyPort -OwnerId $Report.listenerPid)){
+            Reset-ClaudeListenerProof $Report.checks
+            return
+        }
         $item.summary='未能通过 DigiLink 取得有效结果。请检查连接后重试。'
         $reading=@{}
-        $value=ConvertFrom-ClaudeEgressTrace -Text (Read-ClaudeEgressTrace -Port $Report.proxyPort) -ExpectedCountry $ExpectedCountry -Observation $reading
-        if(-not (Test-ClaudeEgressListener -Port $Report.proxyPort -OwnerId $Report.listenerPid)){
-            $item.summary='查询期间代理监听发生变化，结果已作废。';return
+        try{
+            $value=ConvertFrom-ClaudeEgressTrace -Text (Read-ClaudeEgressTrace -Port $Report.proxyPort) -ExpectedCountry $ExpectedCountry -Observation $reading
+        }finally{
+            $stillBound=Test-ClaudeEgressListener -Port $Report.proxyPort -OwnerId $Report.listenerPid
+            if(-not $stillBound){Reset-ClaudeListenerProof $Report.checks}
         }
+        if(-not $stillBound){return}
         if(-not $value.Country){return}
         if($null -ne $Observation){$Observation.cloudflare=$reading}
         $where=[Globalization.RegionInfo]::new($value.Country).DisplayName

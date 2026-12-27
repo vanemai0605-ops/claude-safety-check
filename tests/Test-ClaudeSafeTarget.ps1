@@ -25,7 +25,7 @@ $row=[pscustomobject]@{Name='firefox.exe';ProcessId=$testPid;ExecutablePath=$exe
 $ordinary=[pscustomobject]@{Name='firefox.exe';ProcessId=9552;ExecutablePath=$exe;CommandLine=('"'+$exe+'" --profile "C:\Profiles\daily"');CreationDate=$start;SessionId=$ourSession}
 $child=[pscustomobject]@{Name='firefox.exe';ProcessId=9553;ExecutablePath=$exe;CommandLine=('"'+$exe+'" -contentproc --profile "'+$dir+'"');CreationDate=$start;SessionId=$ourSession}
 $rowsUnderTest=@($ordinary,$row,$child)
-$delivery=@{ok=$true;count=0;to=0}
+$delivery=@{result='requested';count=0;to=0}
 function Get-CimInstance($ClassName,$Filter,$Property,$ErrorAction) {
     if ($ClassName -ne 'Win32_Process' -or $Filter -cne "Name='firefox.exe' AND SessionId=$ourSession") {throw 'Expected a scoped query'}
     return $rowsUnderTest
@@ -44,7 +44,7 @@ function Test-ClaudeFirefoxBinary($FirefoxPath) {return ($trusted -and $FirefoxP
 function Send-ClaudeSafeWindowRequest($Target) {
     $delivery.count++
     $delivery.to=$Target.ProcessId
-    return $delivery.ok
+    return $delivery.result
 }
 function Find-Target {Get-ClaudeSafeTarget -FirefoxPath $exe -ProfilePath $dir}
 
@@ -57,9 +57,13 @@ Assert-Target (Test-ClaudeSafeTargetAlive $specific) 'matching process creation 
 Assert-Target (-not (Get-ClaudeSafeTarget $exe $dir -NotBeforeUtc ($start.AddTicks(1)))) 'reject a preexisting process during explicit launch'
 Assert-Target ((Get-ClaudeSafeTarget $exe $dir -NotBeforeUtc $start).ProcessId -eq $testPid) 'accept a fresh launch'
 Assert-Target ((Request-ClaudeSafeClose $specific) -ceq 'requested' -and $delivery.to -eq $testPid -and $delivery.count -eq 1) 'request normal close only for bound identity'
-$delivery.ok=$false
+$delivery.result='blocked'
 Assert-Target ((Request-ClaudeSafeClose $specific) -ceq 'blocked' -and $delivery.count -eq 2) 'blocked request is not successful closure'
-$delivery.ok=$true
+$delivery.result='pending'
+Assert-Target ((Request-ClaudeSafeClose $specific) -ceq 'pending' -and $delivery.count -eq 3) 'no visible window yet is distinct from blocked delivery'
+$delivery.result='other'
+Assert-Target ((Request-ClaudeSafeClose $specific) -ceq 'blocked' -and $delivery.count -eq 4) 'unknown delivery result is never retried'
+$delivery.result='requested'
 foreach ($page in 'https://ip.net.coffee/claude','https://claude.ai/','https://claude.ai','https://claude.ai/login') {
     $row.CommandLine=$command.Replace($url,$page)
     Assert-Target ((Find-Target).ProcessId -eq $testPid) "known startup address $page"
@@ -117,4 +121,4 @@ Assert-Target ((Request-ClaudeSafeClose $specific) -eq 'unverified') 'recheck pr
 $managed=$true
 $lockState='other'
 Assert-Target ((Request-ClaudeSafeClose $specific) -eq 'unverified') 'stale profile lock'
-Assert-Target ((Request-ClaudeSafeClose $null) -eq 'unverified' -and $delivery.count -eq 2) 'no other window calls'
+Assert-Target ((Request-ClaudeSafeClose $null) -eq 'unverified' -and $delivery.count -eq 4) 'no other window calls'
