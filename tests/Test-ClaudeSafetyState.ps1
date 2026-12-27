@@ -118,6 +118,51 @@ try{
     }
     $ui=Read-ClaudeLightPreferences $uiPath
     Assert-SafetyState ($ui.chatOnly -is [bool] -and -not $ui.chatOnly) 'new installations keep full checks'
+    Assert-SafetyState ($ui.autoRefresh -and -not $ui.deepEvery5Minutes) 'new installations remain offline'
+    foreach($inputText in '{"deepEvery5Minutes":"true","autoRefresh":true}','{"deepEvery5Minutes":true}',
+             '{"deepEvery5Minutes":true,"autoRefresh":"false"}','[{"deepEvery5Minutes":true,"autoRefresh":true}]'){
+        [IO.File]::WriteAllText($uiPath,$inputText)
+        Assert-SafetyState (-not (Read-ClaudeLightPreferences $uiPath).deepEvery5Minutes) 'no implicit deep consent'
+    }
+    $ui.deepEvery5Minutes=$true; $ui.autoRefresh=$false; $ui.expectedCountry=''
+    Write-ClaudePrivateState $uiPath $ui
+    $loaded=Read-ClaudeLightPreferences $uiPath
+    Assert-SafetyState ($loaded.deepEvery5Minutes -and -not $loaded.autoRefresh -and $loaded.expectedCountry -ceq '') 'remember deep opt-in, pause and display only'
+    $loaded.autoRefresh=$true; $loaded.expectedCountry='US'
+    Write-ClaudePrivateState $uiPath $loaded
+    $loaded=Read-ClaudeLightPreferences $uiPath
+    Assert-SafetyState ($loaded.deepEvery5Minutes -and $loaded.autoRefresh -and $loaded.expectedCountry -ceq 'US') 'restore auto deep and country'
+    $cfg=@{Enabled=$true;Busy=$false;Testing=$false;Simple=$false;Deep=$true;LocalAt=0;DeepAt=0}
+    $runs=@(foreach($tick in 0..600){
+        $mode=Get-ClaudeScheduledAudit @cfg -Now $tick
+        if($mode -ne 'wait'){
+            "$tick-$mode"
+            $cfg.LocalAt=$tick+60
+            if($mode -eq 'deep'){$cfg.DeepAt=$tick+300}
+        }
+    })
+    Assert-SafetyState (($runs -join ',') -eq '0-deep,60-local,120-local,180-local,240-local,300-deep,360-local,420-local,480-local,540-local,600-deep') 'ten minutes of local and network schedule'
+    $cfg.Simple=$true
+    Assert-SafetyState ((Get-ClaudeScheduledAudit @cfg -Now 660) -eq 'local') 'deep replaces simple requests'
+    foreach($opt in 'Busy','Testing','Enabled'){
+        $cfg[$opt]=-not $cfg[$opt]
+        Assert-SafetyState ((Get-ClaudeScheduledAudit @cfg -Now 901) -eq 'wait') "wait on $opt"
+        $cfg[$opt]=-not $cfg[$opt]
+    }
+    Assert-SafetyState ((Get-ClaudeScheduledAudit @cfg -Now 905) -eq 'deep') 'missed sampling slot advances once'
+    $cfg.Deep=$false
+    Assert-SafetyState ((Get-ClaudeScheduledAudit @cfg -Now 905) -eq 'simple') 'Cloudflare opt-in only'
+    $cfg.Simple=$false
+    Assert-SafetyState ((Get-ClaudeScheduledAudit @cfg -Now 905) -eq 'local') 'no consent local only'
+    $up=New-SafetyFixture 'upstream-loss-test'
+    $st=New-ClaudeConfirmationState
+    Sync-ClaudeSafetyConfirmations $up $st $now
+    Set-ClaudeSafetyConfirmation $up $st $up.checks[1] $true $now
+    Sync-ClaudeSafetyConfirmations $up $st ($now+86401)
+    Assert-SafetyState ($up.counts.confirmed -eq 1 -and $st.entries['upstream-loss-test'].utc -eq $now) 'same environment keeps original date'
+    $up.checks[1].confirmationKey='4'*64
+    Sync-ClaudeSafetyConfirmations $up $st ($now+86402)
+    Assert-SafetyState ($up.counts.confirmed -eq 0 -and $st.entries.Count -eq 0) 'environment change needs fresh manual evidence'
     [IO.File]::WriteAllText($uiPath,'{"compact":true,"chatOnly":"true"}')
     $ui=Read-ClaudeLightPreferences $uiPath
     Assert-SafetyState ($ui.compact -and -not $ui.chatOnly) 'wrong preference type cannot skip checks'

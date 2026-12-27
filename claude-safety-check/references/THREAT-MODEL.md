@@ -25,7 +25,9 @@
 
 **Firefox 深度检测**另用临时配置访问 IP.SB 的双栈、IPv4 和 IPv6 测试站，并通过 bash.ws 唯一子域名观察解析器。服务可见测试出口 IP，bash.ws 还可见解析器地址。结果只说明这些目的地在采样时观察到的行为。解析器可能位于不同地区，不能仅凭地区差异判定 DNS 泄露或确认运营商。
 
-本机按目标和 IP 协议版本保留受保护的地址指纹，不保存明文 IP。首次建立对照只作说明。地址变化时复核代理和网络，不能据此断定直连。多站结果一致也无法证明 Claude 访问路径或账号安全。界面结果同一环境下最多有效 180 秒。切换节点、模式或网络后请[重新检查](check-model.md#公网出口检查)。
+本机按目标和 IP 协议版本保留受保护的地址指纹，不保存明文 IP。首次建立对照只作说明。地址变化时复核代理和网络，不能据此断定直连。多站结果一致也无法证明 Claude 访问路径或账号安全。
+
+首次安装关闭定时联网。开启「每 5 分钟自动深度检测」后安心灯会记住选择，下次打开即安排首轮检测。暂停顶部自动复查会暂停新的定时联网请求。相同环境下定时深度检测结果最多复用 6 分钟，其他联网结果最多复用 3 分钟。切换节点、模式或网络后请[重新检查](check-model.md#公网出口检查)。
 
 ## 防火墙边界
 
@@ -46,5 +48,7 @@
 | 独立网络实测 | 临时 Firefox 在本次断开和恢复期间的响应与可见网络事件 | 真实登录会话、代理内部逻辑、上游仍监听但异常的情况、其他应用和未来环境 |
 
 实测会访问外部测试地址，本机 ETW 跟踪期间可能涉及其他进程的网络元数据。先保存工作并关闭无关敏感会话。采样不完整、未观察到有效对照、未真正关闭端口或无法读取解析证据时，不得将网页报错当作全部验收通过。人工确认依赖用户已完成相应核实，无法替代自动检查。若本机用户或程序能够改写本地配置、测试记录或脚本，不能据此证明系统未遭篡改。
+
+同一环境下保留上次网页和 DNS 断线实测、上游中断人工确认，不要求每天断开代理。环境匹配只能说明检查到的项目未变。切换线路、代理模式、程序或网络后请重新验证，即使本机尚未发现变化。
 
 更多步骤见[操作与回退](AUDIT-GUIDE.md)和[灯色解释](check-model.md)。技术依据见[微软规则优先级](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules)、[程序与地址过滤参数](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule)、[有效策略](https://learn.microsoft.com/en-us/powershell/module/netsecurity/get-netfirewallrule)、[IPv6 地址规范](https://www.rfc-editor.org/rfc/rfc4291.html#section-2.5.2)及 [Firefox 解析器实现](https://github.com/mozilla-firefox/firefox/blob/main/netwerk/dns/nsHostResolver.cpp#L965-L1015)。

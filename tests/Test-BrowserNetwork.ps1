@@ -60,7 +60,7 @@ function Invoke-ClaudePublicEgress($Report,$ExpectedCountry,$Observation){
 }
 function Read-ClaudeEgressTrace {throw 'No network allowed'}
 function Test-ClaudeEgressListener($Port,$OwnerId){
-    return ($Port -eq 7892 -and $OwnerId -eq 100 -and (-not $script:io.changed -or $script:io.online -eq 0))
+    return ($Port -eq 7892 -and $OwnerId -eq 100 -and -not $script:io.before -and (-not $script:io.changed -or $script:io.online -eq 0))
 }
 function Get-ClaudeFileStamp {return 'browser-version'}
 function Start-ClaudeBrowserSample($Entry,[int]$Port,[bool]$Online){
@@ -187,6 +187,11 @@ try{
     $rows=Invoke-FixtureAudit -Deep
     Assert-NetworkCase ($script:io.online -eq 0 -and $rows['proxy-upstream'].status -eq 'unknown') 'missing proxy response blocks deep probe'
     $script:io.noResponse=$false
+    $script:io.before=$true
+    $rows=Invoke-FixtureAudit -Deep
+    Assert-NetworkCase ($script:io.online -eq 0 -and $rows['public-egress'].status -eq 'unknown' -and
+        $rows['proxy-upstream'].status -eq 'unknown' -and $rows['ip-change'].status -eq 'unknown') 'changed listener before browser sample clears readings'
+    $script:io.before=$false
     $script:io.changed=$true
     $rows=Invoke-FixtureAudit -Deep
     Assert-NetworkCase ($script:io.online -eq 1 -and $rows['public-egress'].status -eq 'unknown' -and

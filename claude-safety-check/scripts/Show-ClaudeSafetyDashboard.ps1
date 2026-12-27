@@ -52,8 +52,10 @@ $script:wasListening=$null
 $script:watchAlert=''
 $script:watchInvalidated=$false
 $script:egressAuto=$false
-$script:browserAuto=$false
-$script:egressCountry='US'
+$script:scheduleClock=[Diagnostics.Stopwatch]::StartNew()
+$script:localAt=0.0
+$script:deepAt=0.0
+$script:scheduledDeep=$false
 $script:egressCache=@{}
 $script:expiredRows=@{}
 $script:proxyRows=@('public-egress','proxy-upstream','ip-change')
@@ -70,7 +72,7 @@ $script:auditMessage='正在检查，请稍候…'
 $script:manualStatePath=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ClaudeSafety\Confirmations\current.json'
 $script:manualState=New-ClaudeConfirmationState
 $script:lightPath=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ClaudeSafety\Light\preferences.json'
-$script:lightPreferences=@{compact=$false;chatOnly=$false;history=@();left=$null;top=$null}
+$script:lightPreferences=New-ClaudeLightPreferences
 $script:chatSkipped=@('账号与付款','Claude Code','第三方内容')
 $script:chatCategories=@($categoryOrder | Where-Object {$_ -notin $script:chatSkipped})
 $script:skipColor='#B8C3D2'
@@ -84,6 +86,9 @@ if(-not $SelfTest){
         $script:stateMessage='旧版勾选缺少时间和环境记录，请重新核对。'
     }
 }
+
+$script:browserAuto=$script:lightPreferences.deepEvery5Minutes
+$script:egressCountry=$script:lightPreferences.expectedCountry
 
 function Get-Brush([string]$value){
     return [Windows.Media.BrushConverter]::new().ConvertFrom($value)
@@ -172,7 +177,8 @@ $subtitle=New-Object Windows.Controls.TextBlock; $subtitle.Text='绿灯有证据
 $subtitle.TextTrimming='CharacterEllipsis'
 $toolbar=New-Object Windows.Controls.StackPanel; $toolbar.Orientation='Horizontal'; $header.Children.Add($toolbar)|Out-Null
 $refresh=New-DashboardButton; $refresh.Content='重新检查'; $refresh.Padding='18,7'; $refresh.Margin='0,0,12,10'; $refresh.Background=Get-Brush '#6256DC'; $refresh.Foreground='White'; $refresh.BorderThickness=0; $toolbar.Children.Add($refresh)|Out-Null
-$autoRefresh=New-Object Windows.Controls.CheckBox; $autoRefresh.Content='每 60 秒自动复查'; $autoRefresh.IsChecked=$true; $autoRefresh.VerticalAlignment='Center'; $autoRefresh.Margin='0,0,18,10'; $autoRefresh.Foreground=Get-Brush '#D7DCE3'; $toolbar.Children.Add($autoRefresh)|Out-Null
+$autoRefresh=New-Object Windows.Controls.CheckBox; $autoRefresh.Content='每 60 秒自动复查'; $autoRefresh.IsChecked=$script:lightPreferences.autoRefresh; $autoRefresh.VerticalAlignment='Center'; $autoRefresh.Margin='0,0,18,10'; $autoRefresh.Foreground=Get-Brush '#D7DCE3'; $toolbar.Children.Add($autoRefresh)|Out-Null
+$autoRefresh.ToolTip='每分钟检查本机。取消勾选会暂停定时联网，已开始的检查会完成。'
 $compact=New-Object Windows.Controls.CheckBox; $compact.Content='紧凑悬浮窗'; $compact.IsChecked=$script:lightPreferences.compact; $compact.VerticalAlignment='Center'; $compact.Margin='0,0,18,10'; $compact.Foreground=Get-Brush '#D7DCE3'; $toolbar.Children.Add($compact)|Out-Null
 function New-ToolbarButton([string]$caption){
     $b=New-DashboardButton; $b.Content=$caption; $b.Padding='12,6'; $b.Margin='0,0,8,10'
@@ -191,7 +197,7 @@ $cards=New-Object Windows.Controls.Primitives.UniformGrid; $cards.Columns=2; $ro
 
 $script:guideSteps=[ordered]@{
     '1   先选范围，再看网络'='「只用网页聊天」只显示设备、浏览器、网络和隐私四盏灯。取消勾选即可恢复七盏灯。连接 DigiLink 后点「重新检查」，核对代理、防火墙与专用配置。'
-    '2   按需查出口'='在「网络链路 → 公网出口」选择预期地区或「仅显示」。点「Cloudflare 检查一次」查代理出口。需要核对 IPv4、IPv6 和 DNS 时，再点「Firefox 深度检测」。第三方会看到测试出口。'
+    '2   按需查出口'='打开「网络链路 → 公网出口」，可单次检测，或勾选「每 5 分钟自动深度检测」。会记住本机选择。主界面取消自动复查可暂停。检测网站会看到测试出口，bash.ws 还可见 DNS 解析器。'
     '3   需要打开外部链接时'='切回完整检查，在「浏览器隔离」中点「打开本机测试链接」。在打开的 Firefox 窗口按 Ctrl+L，输入 about:support，核对配置文件夹是否为 ClaudeSafe。打开了其他浏览器或配置时，先别在里面登录。'
     '4   断线时先停用'='本机代理端口消失时，安心灯只告警，不会替你退出 Claude。端口仍在也可能发生上游断线。要验证保护效果，先保存工作并关闭 Claude，再按「断线实测」的提示操作。'
     '5   用完再断开'='保存工作，关闭 Claude 网页和专用 Firefox，退出仍在运行的 Claude 客户端与 Claude Code，最后再断开 DigiLink。'
@@ -244,11 +250,13 @@ function Add-ExternalLinkControls($body){
     $body.Children.Add($hint)|Out-Null
 }
 
-function Get-CheckSchedule([bool]$automatic,[bool]$requested){
+function Get-CheckSchedule([bool]$automatic,[bool]$requested,[bool]$deep=$false){
     if($script:auditRunning -and $requested){return '正在检测'}
+    if(-not $deep -and $script:browserAuto){return '已包含在深度检测中'}
     if(-not $automatic){return '自动已关'}
     if($script:testProcess){return '断线实测期间已暂停'}
     if(-not $autoRefresh.IsChecked){return '自动已暂停，请开启主界面的自动复查'}
+    if($deep){return '每 5 分钟检测'}
     return '每 60 秒检测'
 }
 
@@ -259,11 +267,15 @@ function Get-OnlineNotice {
         if($script:browserRequested){$active+='Firefox 深度检测'}
         if($active.Count){return "正在运行 $($active -join ' 和 ')，当前显示上次结果。"}
     }
-    if($script:egressAuto){$active+='Cloudflare'}
-    if($script:browserAuto){$active+='Firefox 深度检测'}
-    if(-not $active.Count){return ''}
+    if($script:browserAuto){
+        if($script:testProcess -or -not $autoRefresh.IsChecked){return '自动深度检测已暂停'}
+        $seconds=[Math]::Max(0.0,$script:deepAt-$script:scheduleClock.Elapsed.TotalSeconds)
+        if($seconds -lt 1){return '深度检测待启动'}
+        return '每 5 分钟深测 · 下次 '+(Get-Date).AddSeconds($seconds).ToString('HH:mm:ss')
+    }
+    if(-not $script:egressAuto){return ''}
     $state=if($script:testProcess -or -not $autoRefresh.IsChecked){'已暂停'}else{'每 60 秒联网'}
-    return "$($active -join ' 和 ') $state。"
+    return "Cloudflare $state。"
 }
 
 function Add-EgressControls($body){
@@ -296,9 +308,12 @@ function Add-EgressControls($body){
         param($sender,$eventArgs)
         if($sender.SelectedIndex -lt 0 -or $script:auditRunning){return}
         $script:egressCountry=[string]$sender.SelectedValue
+        $script:lightPreferences.expectedCountry=$script:egressCountry
+        Save-LightPreferences
         Clear-EgressResult '预期地区已改变，请重新检查。'
     })
     $once.Add_Click({Run-Audit -WithEgress})
+    $auto.IsEnabled=(-not $script:browserAuto)
     $auto.Add_Click({
         param($sender,$eventArgs)
         $script:egressAuto=($sender.IsChecked -eq $true)
@@ -318,19 +333,26 @@ function Add-EgressControls($body){
     $deep.IsEnabled=$once.IsEnabled
     if($script:auditRunning -and $script:browserRequested){$deep.Content='Firefox 检测中…'}
     $deep.Add_Click({Run-Audit -WithBrowserNetwork})
-    $deepAuto=New-Object Windows.Controls.CheckBox; $deepAuto.Content='本次运行自动深度检测'; $deepAuto.Foreground='White'
+    $deepAuto=New-Object Windows.Controls.CheckBox; $deepAuto.Content='每 5 分钟自动深度检测'; $deepAuto.Foreground='White'
     $deepAuto.Margin='0,7,0,4'; $deepAuto.IsChecked=$script:browserAuto
     $deepAuto.Add_Click({
         param($sender,$eventArgs)
         $script:browserAuto=($sender.IsChecked -eq $true)
+        $script:lightPreferences.deepEvery5Minutes=$script:browserAuto
+        if($script:browserAuto){
+            $script:egressAuto=$false
+            $script:deepAt=0.0
+        }
+        Save-LightPreferences
         Update-AllViews
+        Invoke-ScheduledAudit
     })
     foreach($control in $deep,$deepAuto){$deepLine.Children.Add($control)|Out-Null}
     $body.Children.Add($deepLine)|Out-Null
     $scope=New-Object Windows.Controls.TextBlock; $scope.TextWrapping='Wrap'; $scope.FontSize=12
     $scope.Foreground=Get-Brush '#B6C5DA'; $scope.Margin='0,0,0,3'
-    $frequency=Get-CheckSchedule $script:browserAuto $script:browserRequested
-    $scope.Text="$frequency · 包含 Cloudflare 查询，并以临时专用 Firefox 访问 api.ip.sb、api-ipv4.ip.sb、api-ipv6.ip.sb、bash.ws 及其随机子域名。这些服务可见测试出口 IP，bash.ws 还可见 DNS 解析器地址。无需登录，不读取或发送 Claude 登录令牌。`n两项自动检测独立开启，重启后均关闭。结果最多保留 3 分钟，不显示完整 IP。"
+    $frequency=Get-CheckSchedule $script:browserAuto $script:browserRequested $true
+    $scope.Text="$frequency · 检查代理、IPv4、IPv6 和 DNS。检测会通过 DigiLink 访问 Cloudflare、IP.SB 和 bash.ws，服务方可见测试出口 IP，bash.ws 还可见 DNS 解析器地址。`n本机会记住深测开关。开启后，安心灯启动时先测一次，此后每 5 分钟复查。取消勾选即可停止后续深测。"
     $body.Children.Add($scope)|Out-Null
     if($SelfTest){$script:testEgressControls=@{once=$once;auto=$auto;choice=$choice;deep=$deep;deepAuto=$deepAuto}}
 }
@@ -390,6 +412,7 @@ function Merge-EgressResult($report){
             }
             $script:egressCache[$id]=@{
                 stamp=[DateTimeOffset]$report.generatedAt;country=$script:egressCountry
+                lifetime=if($script:scheduledDeep -and $report.mode -eq 'browser-network'){360}else{180}
                 profile=$report.profileId;port=$report.proxyPort;owner=$report.listenerPid
                 item=$item.PSObject.Copy()
             }
@@ -398,7 +421,7 @@ function Merge-EgressResult($report){
         $past=$script:egressCache[$id]
         if(-not $past){continue}
         $seconds=($now-$past.stamp).TotalSeconds
-        if(-not $bound -or $seconds -lt -5 -or $seconds -ge 180 -or $past.country -ne $script:egressCountry -or
+        if(-not $bound -or $seconds -lt -5 -or $seconds -ge $past.lifetime -or $past.country -ne $script:egressCountry -or
             $past.profile -cne $report.profileId -or $past.port -ne $report.proxyPort -or $past.owner -ne $report.listenerPid -or
             $item.confirmationKey -cne $past.item.confirmationKey -or $item.status -in 'risk','review'){
             $script:egressCache.Remove($id)
@@ -498,6 +521,10 @@ function Get-ActionHint($check){
             if($check.id -eq 'dns-egress'){return '核对 DNS 解析器及其地区，差异本身不能证明泄漏。'}
             return '核对当前节点和预期地区，确认后重新检测出口。'
         }
+        if($script:browserAuto -and $autoRefresh.IsChecked -and -not $script:testProcess){
+            if($check.source -in 'egress','browser-probe'){return '本轮未能确认，下一轮自动重试。可在「公网出口」立即复查。'}
+            return '已开启每 5 分钟深测，等待下一轮。'
+        }
         if($check.id -in $script:browserRows){return '到「公网出口」点「Firefox 深度检测」。'}
         return '到「公网出口」选择地区，点「Cloudflare 检查一次」。'
     }
@@ -515,9 +542,10 @@ function Get-UnverifiedReason($check){
         }
     }
     if($check.source -eq 'probe' -and $check.summary){return $check.summary}
+    if($check.id -in 'kill-switch','dns-disconnect-test' -and $check.summary){return $check.summary}
     switch($check.id){
         'external-link-test'{return '默认应用和默认配置无法证明外部链接实际打开了哪个窗口。'}
-        'upstream-loss-test'{return '端口仍在时，安心灯无法仅凭本机监听判断上游中断后的行为。'}
+        'upstream-loss-test'{return '联网检测能看线路现在是否可用。要验证线路中断时能否绕过代理，还需要一次独立测试。'}
         'kill-switch'{return '当前环境没有有效的断线实测结果。普通复查不会断开连接。'}
         'dns-disconnect-test'{return '尚无有效的断线 DNS 记录。浏览器配置只能说明设置情况。'}
     }
@@ -550,7 +578,11 @@ function Add-DetailCard($panel,$check){
     if($check.source -eq 'browser-probe' -and $check.status -eq 'pass'){$label='Firefox 实测通过'}
     if($check.status -eq 'unknown' -and -not $check.blocking){
         if($script:expiredRows.ContainsKey($check.id)){$label='结果已失效'}
-        elseif($check.id -in $script:onlineRows -and $check.source -notin 'egress','browser-probe'){$label='待联网检测'}
+        elseif($check.id -in $script:onlineRows){
+            $label=if($check.source -in 'egress','browser-probe'){'本轮未确认'}
+                elseif($script:browserAuto -and $autoRefresh.IsChecked){'等待自动检测'}
+                else{'待联网检测'}
+        }
         elseif(-not $check.automated){$label='待本人核对'}
     }
     $heading=New-Object Windows.Controls.TextBlock; $heading.Text="$label · $($check.title)"; $heading.FontSize=16; $heading.FontWeight='SemiBold'; $heading.Foreground=Get-Brush $colors[$check.status]; $heading.TextWrapping='Wrap'; $body.Children.Add($heading)|Out-Null
@@ -606,6 +638,12 @@ function Add-DetailCard($panel,$check){
         $record=$script:manualState.entries[$check.id]
         $life=Get-ClaudeConfirmationLifetime $check
         $note=if(-not $eligible){'当前缺少必要的环境信息，暂不能确认。请先解决相关问题并复查。'}
+        elseif($check.id -eq 'upstream-loss-test'){
+            if($record){
+                $when=[DateTimeOffset]::FromUnixTimeSeconds($record.utc).ToLocalTime()
+                "上次人工核对 $($when.ToString('yyyy-MM-dd HH:mm'))，只代表当时环境。切换节点或模式后请撤销并重测。"
+            }else{'只在首次使用和环境改变后核对。没有实际测过请留空。'}
+        }
         elseif($record){
             $when=[DateTimeOffset]::FromUnixTimeSeconds($record.utc).ToLocalTime()
             "人工核对于 $($when.ToString('MM-dd HH:mm'))，最晚 $($when.AddSeconds($life).ToString('MM-dd HH:mm')) 失效。可取消。"
@@ -775,7 +813,10 @@ function Save-LightPreferences {
         $script:lightPreferences.top=[int]$floating.Top
     }
     try{Write-ClaudePrivateState $script:lightPath $script:lightPreferences}
-    catch{$historyButton.ToolTip='未能保存灯色记录或窗口位置。'}
+    catch{
+        $historyButton.ToolTip='未能保存本机偏好或灯色记录。'
+        $script:stateMessage='本机偏好未保存，请在下次启动时核对自动联网开关。'
+    }
 }
 
 function Set-DashboardScope {
@@ -970,11 +1011,29 @@ function Set-ChatScope([bool]$enabled){
     if(-not $SelfTest){Run-Audit}
 }
 
+function Invoke-ScheduledAudit {
+    if($SelfTest -or $script:shuttingDown){return}
+    $now=$script:scheduleClock.Elapsed.TotalSeconds
+    $mode=Get-ClaudeScheduledAudit -Now $now -LocalAt $script:localAt -DeepAt $script:deepAt `
+        -Enabled:($autoRefresh.IsChecked -eq $true) -Busy:($script:auditRunning -or $script:presetPrompt) `
+        -Testing:([bool]$script:testProcess) -Simple:$script:egressAuto -Deep:$script:browserAuto
+    switch($mode){
+        'local'  {Run-Audit}
+        'simple' {Run-Audit -WithEgress}
+        'deep'   {Run-Audit -WithBrowserNetwork -Scheduled}
+    }
+}
+
 function Run-Audit {
-    param([switch]$WithEgress,[switch]$WithBrowserNetwork)
+    param([switch]$WithEgress,[switch]$WithBrowserNetwork,[switch]$Scheduled)
     if($script:auditRunning -or $script:shuttingDown -or $script:presetPrompt){return}
     $script:egressRequested=[bool]($WithEgress -and -not $script:testProcess -and -not $SelfTest)
     $script:browserRequested=[bool]($WithBrowserNetwork -and -not $script:testProcess -and -not $SelfTest)
+    $script:scheduledDeep=[bool]($Scheduled -and $script:browserRequested)
+    # A deep round also performs the local checks. A busy tick never consumes a pending round.
+    $now=$script:scheduleClock.Elapsed.TotalSeconds
+    $script:localAt=$now+60
+    if($script:scheduledDeep){$script:deepAt=$now+300}
     $script:auditRunning=$true
     $script:watchInvalidated=$false
     $refresh.IsEnabled=$false; $refresh.Content='检查中…'; $floatRefresh.IsEnabled=$false
@@ -1150,7 +1209,7 @@ function Test-AuditFreshness {
     if($script:egressCache.Count){
         $expired=@(foreach($id in $script:egressCache.Keys){
             $age=([DateTimeOffset]::UtcNow-$script:egressCache[$id].stamp).TotalSeconds
-            if($age -ge 180 -or $age -lt -5){$id}
+            if($age -ge $script:egressCache[$id].lifetime -or $age -lt -5){$id}
         })
         if($expired.Count){Clear-EgressResult '出口检测结果已过期，请重新检查。' $expired}
     }
@@ -1162,7 +1221,12 @@ function Test-AuditFreshness {
 
 $refresh.Add_Click({Run-Audit})
 $chatOnlyBox.Add_Click({Set-ChatScope ($chatOnlyBox.IsChecked -eq $true)})
-$autoRefresh.Add_Click({Update-AllViews})
+$autoRefresh.Add_Click({
+    $script:lightPreferences.autoRefresh=($autoRefresh.IsChecked -eq $true)
+    Save-LightPreferences
+    Update-AllViews
+    Invoke-ScheduledAudit
+})
 $floatRefresh.Add_Click({Run-Audit})
 $openFull.Add_Click({Show-FullDashboard})
 $compact.Add_Click({Switch-LightLayout ($compact.IsChecked -eq $true)})
@@ -1348,6 +1412,27 @@ if($SelfTest){
             })
             [pscustomobject]@{mode=$mode;checks=$rows;generatedAt=[DateTimeOffset]::UtcNow;profileId='c'*64;listenerPid=11;proxyPort=7892}
         }
+        $script:testEgressControls.deepAuto.IsChecked=$true
+        $script:testEgressControls.deepAuto.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        if(-not $script:browserAuto -or -not $script:lightPreferences.deepEvery5Minutes -or
+            $script:testEgressControls.auto.IsEnabled -or $script:auditRunning){throw 'Deep schedule toggle failed'}
+        $script:scheduledDeep=$true
+        Merge-EgressResult (New-OnlineSample 'browser-network')
+        foreach($snapshot in $script:egressCache.Values){$snapshot.stamp=[DateTimeOffset]::UtcNow.AddSeconds(-310)}
+        $carry=New-OnlineSample 'offline-local'
+        Merge-EgressResult $carry
+        Test-AuditFreshness
+        if($script:egressCache.Count -ne 8 -or @($carry.checks|Where-Object status -eq 'pass').Count -ne 8){throw 'Scheduled results expired between rounds'}
+        foreach($snapshot in $script:egressCache.Values){$snapshot.stamp=[DateTimeOffset]::UtcNow.AddSeconds(-361)}
+        Test-AuditFreshness
+        if($script:egressCache.Count){throw 'Scheduled results did not expire'}
+        $script:scheduledDeep=$false
+        $script:testEgressControls.deepAuto.IsChecked=$false
+        $script:testEgressControls.deepAuto.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        if($script:browserAuto -or $script:lightPreferences.deepEvery5Minutes -or -not $script:testEgressControls.auto.IsEnabled){
+            throw 'Disabling deep schedule failed'
+        }
+        'PASS deep opt-in, opt-out, 5 minute interval and bounded 6 minute evidence'
         Merge-EgressResult (New-OnlineSample 'browser-network')
         $copy=New-OnlineSample 'offline-local'
         foreach($id in 'proxy-layers','proxy-bypass','ipv6-local','firefox-language','external-handler'){
@@ -1412,33 +1497,26 @@ if($SelfTest){
     return
 }
 
-$timer=New-Object Windows.Threading.DispatcherTimer
-$timer.Interval=[TimeSpan]::FromSeconds(60)
-$timer.Add_Tick({
-    if($autoRefresh.IsChecked){
-        Run-Audit -WithEgress:$script:egressAuto -WithBrowserNetwork:$script:browserAuto
-    }
-})
 $poll=New-Object Windows.Threading.DispatcherTimer
 $poll.Interval=[TimeSpan]::FromMilliseconds(250)
 $poll.Add_Tick({Receive-Audit})
 $watch=New-Object Windows.Threading.DispatcherTimer
 $watch.Interval=[TimeSpan]::FromSeconds(2)
-$watch.Add_Tick({Watch-ClaudeListener})
+$watch.Add_Tick({Watch-ClaudeListener; Invoke-ScheduledAudit})
 $freshness=New-Object Windows.Threading.DispatcherTimer
 $freshness.Interval=[TimeSpan]::FromSeconds(5)
 $freshness.Add_Tick({Test-AuditFreshness})
 $floating.Add_ContentRendered({
     Set-LightLayout
-    Run-Audit
+    if($autoRefresh.IsChecked){Invoke-ScheduledAudit}else{Run-Audit}
     if($Full){Show-FullDashboard}
 })
 try{
-    $timer.Start(); $poll.Start(); $freshness.Start(); $watch.Start()
+    $poll.Start(); $freshness.Start(); $watch.Start()
     $floating.ShowDialog()|Out-Null
 }finally{
     $script:shuttingDown=$true
-    $timer.Stop(); $poll.Stop(); $freshness.Stop(); $watch.Stop()
+    $poll.Stop(); $freshness.Stop(); $watch.Stop()
     if($script:testProcess){$script:testProcess.Dispose()}
     Stop-AuditChild
     if($window.IsVisible){$window.Close()}

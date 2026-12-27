@@ -155,6 +155,19 @@ function Set-ClaudeBrowserFindings($Rows,$Sample,[hashtable]$Observed,[string]$E
     elseif($ExpectedCountry -and $cc.Count -eq 1 -and $dns.unlocated -eq 0){$item.status='pass'}
 }
 
+function Reset-ClaudeChangedListener($Rows,[hashtable]$Observed){
+    foreach($id in @('public-egress')+@($script:networkLabels.Keys)){
+        $Rows[$id].status='unknown'
+        $Rows[$id].summary='检测期间无法继续确认代理，结果已作废。'
+        $Rows[$id].evidence=@()
+    }
+    if($Rows['proxy-listener'] -and $Rows['proxy-listener'].status -eq 'pass'){
+        $Rows['proxy-listener'].status='review'
+        $Rows['proxy-listener'].summary='检测期间代理监听未通过复核，请检查 DigiLink。'
+    }
+    $Observed.Clear()
+}
+
 function Invoke-ClaudeNetworkAudit {
     param($Report,$Entry,[string]$BrowserStamp,[string]$UserStamp,[switch]$Simple,[switch]$Deep,[string]$ExpectedCountry)
     $rows=@{}
@@ -212,8 +225,12 @@ function Invoke-ClaudeNetworkAudit {
                 return
             }
         }
-        $live=[bool]($Deep -and $observed.cloudflare -and $rows['proxy-extensions'].status -eq 'pass' -and
-            (Test-ClaudeEgressListener -Port $Report.proxyPort -OwnerId $Report.listenerPid))
+        $live=[bool]($Deep -and $observed.cloudflare -and $rows['proxy-extensions'].status -eq 'pass')
+        if($live -and -not (Test-ClaudeEgressListener -Port $Report.proxyPort -OwnerId $Report.listenerPid)){
+            Reset-ClaudeChangedListener $rows $observed
+            $rtc.summary='代理监听未通过复核，未启动临时 Firefox。'
+            return
+        }
         $rtc.summary='未取得临时 Firefox 自检结果。请核对安装位置和 Codex Python 运行环境。'
         try{Write-ClaudePrivateState $cachePath @{binding=$binding;utc=$now;pending=$true}}catch{}
         $sample=Start-ClaudeBrowserSample $Entry $Report.proxyPort $live
@@ -223,10 +240,7 @@ function Invoke-ClaudeNetworkAudit {
         try{Write-ClaudePrivateState $cachePath @{binding=$binding;utc=$now;available=$sample.rtc}}catch{}
         if($live -and -not $sample.rtc){
             if(-not (Test-ClaudeEgressListener -Port $Report.proxyPort -OwnerId $Report.listenerPid)){
-                foreach($id in @('public-egress')+@($script:networkLabels.Keys)){
-                    $rows[$id].status='unknown'; $rows[$id].summary='检测期间代理发生变化，本次读数已作废。';$rows[$id].evidence=@()
-                }
-                $observed.Clear()
+                Reset-ClaudeChangedListener $rows $observed
                 return
             }
             Set-ClaudeBrowserFindings $rows $sample $observed $ExpectedCountry

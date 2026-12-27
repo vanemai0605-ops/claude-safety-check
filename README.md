@@ -1,8 +1,8 @@
 # Claude 安心检查
 
-Windows 版 · v1.5.1 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
+Windows 版 · v1.6.0 · [首次使用流程图](claude-safety-check/references/first-use-guide.md) · [检查说明](claude-safety-check/references/check-model.md) · [更新记录](CHANGELOG.md)
 
-把 Claude 网页版的 **专用 Firefox 入口** 与 **安心灯悬浮窗** 装在同一台电脑上。日常复查默认离线。公网出口查询、真实断线测试和防火墙变更均按需单独开启。项目由社区维护，无法预测账号处理结果。
+把 Claude 网页版的 **专用 Firefox 入口** 与 **安心灯悬浮窗** 装在同一台电脑上。首次安装只自动检查本机。可开启每 5 分钟联网检测，安心灯会记住选择。断线实测和防火墙变更需单独操作。项目由社区维护，无法预测账号处理结果。
 
 | 桌面图标 | 用途 |
 | --- | --- |
@@ -60,21 +60,27 @@ Set-Location -LiteralPath (Join-Path $root 'skills\claude-safety-check')
 
 - **设备环境**查看上次校时记录。在「系统时区」下点「用当前语言和时区作预设」可保存比较标准，不会更改 Windows 设置。
 - **浏览器隔离和隐私权限**查看 Firefox 当前版本的保护、扩展代理权限、已保存的站点定位许可和 WebRTC 运行结果。离线复查可能短暂启动隐藏的临时 Firefox，仅使用本机回环测试。运行测试需 Codex 配套的 Python 3.10 或以上版本。
-- **网络链路**查看 Windows 防火墙状态。打开「公网出口」，核对预期地区（默认美国 US），或选择「仅显示」。联网检查有两种，默认均关闭。
+- **网络链路**查看 Windows 防火墙状态。打开「公网出口」，核对预期地区（默认美国 US），或选择「仅显示」。
+
+## 怎样自动检测网络
+
+在「网络链路 → 公网出口」勾选 **每 5 分钟自动深度检测**，并保留主界面顶部的「每 60 秒自动复查」。首次勾选或下次打开安心灯时会先检测一次，此后每 5 分钟检查代理上游、公网 IP 变化、IPv4、IPv6 和 DNS。无需再勾选 Cloudflare。
+
+**联网前请注意**，Cloudflare、IP.SB 和 bash.ws 可见测试出口 IP，bash.ws 还可见 DNS 解析器地址。工具不保存明文 IP。深度检测使用临时 Firefox，结果无法代表已登录的 Claude 标签页。
 
 | 操作 | 查询内容 |
 | --- | --- |
 | Cloudflare 检查一次 | 经 DigiLink 查询代理上游和出口地区，比较地址变化 |
 | Firefox 深度检测 | 包含 Cloudflare 查询，另用临时 Firefox 访问 IP.SB 和 bash.ws，比较多站点、IPv4、IPv6 出口并观察 DNS 解析器 |
 
-第三方可见测试出口 IP，bash.ws 还可见解析器地址。需要定时联网时，开启对应的「本次运行」选项并保留顶部「每 60 秒自动复查」。两项同时开启时合并检测，重启后均关闭。结果最多有效 3 分钟。工具不保存明文 IP，也无法据此判断已登录 Claude 标签页的实际线路。详见[操作和证据范围](claude-safety-check/references/check-model.md#公网出口检查)。
+两个按钮都只查一次。单独勾选「本次运行自动检查 Cloudflare」时每分钟查询一次，重开安心灯后关闭。开启自动深度检测后，Cloudflare 已包含在内，每分钟的单独查询会关闭。取消正在使用的联网选项即可只保留本机复查。暂停顶部自动复查后，定时联网也会暂停，已开始的检查会完成。详见[检测时间与结果有效期](claude-safety-check/references/check-model.md#检测时间与结果有效期)。
 
 ## 日常复查与断线测试
 
-- 完整界面可开启紧凑模式、查看最近 30 次灯色变化，或逐项撤销人工确认。默认 60 秒复查一次，检查失败或超过 3 分钟没有新结果时清除旧结论。
-- 监听检查约每 2 秒核对一次本机代理端口和进程。掉线时提醒，恢复后重新采集。它无法识别全部上游故障，不会强制关闭正在工作的 Firefox。
+- 完整界面可开启紧凑模式、查看最近 30 次灯色变化，或逐项撤销人工确认。默认每 60 秒复查本机设置和 DigiLink。本机复查失败或超过 3 分钟没有新结果时清除旧结论。
+- 安心灯约每 2 秒核对一次本机代理端口和进程。发现监听消失会亮红灯，恢复后重新采集。端口正常也可能遇到上游故障。检测结果不足时保留灰色。
 - 需要程序级限制时先读[防火墙预演、验收和回退](claude-safety-check/references/AUDIT-GUIDE.md)。同一 Firefox 程序路径的所有窗口都会受影响。桌面版和命令行需单独评估。
-- **断线实测**只验证本机代理端口关闭的情况。若 DigiLink 仍开着但线路中断，请单独核对，无法重现就留灰。网页和 DNS 结果均由独立测试判断，无法靠勾选通过。
+- **断线实测**由你手动断开并重连 DigiLink，分别核对本机代理端口关闭时的网页和 DNS 行为。首次实测后，环境一致就保留上次记录，无需每天断网。网络、程序、代理进程或保护设置变化后请重测。若端口仍开着、只有上游线路中断，请单独核对，无法重现就留灰。
 - 运行断线实测需已通过的 Firefox 防火墙检查、普通用户会话、带 tkinter 的 Python 3.10 或以上版本。优先使用本机 Codex 配套 Python。无配套运行时可在命令行用 `-PythonPath` 指定完整路径。`.\scripts\Test-ClaudeSafeDisconnect.ps1 -Preview` 只做预检。实际测试由用户启动，临时管理员采样器会收集系统级 DNS 和网络事件，独立 Firefox 会访问示例域名。请先保存工作并关闭 Claude 页面。
 - [适用边界](claude-safety-check/references/THREAT-MODEL.md)介绍了回环代理、上游解析、手动确认和真实流量的区别。
 

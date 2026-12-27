@@ -160,6 +160,26 @@ try{
         $report.checks[2].source -eq 'manual') 'second write succeeds and affects only the two matching probes'
     $saved=[IO.File]::ReadAllText($path)
     Assert-ProbeResult ($saved -notmatch 'pids|processes|example\.com|example\.org|firefox\.exe') 'no raw fixture data persisted'
+    foreach($days in 1,31,370){
+        $data=$saved | ConvertFrom-Json
+        $data.utc=[DateTimeOffset]::UtcNow.AddDays(-$days).ToUnixTimeSeconds()
+        $stamp=[DateTimeOffset]::FromUnixTimeSeconds($data.utc).ToLocalTime().ToString('yyyy-MM-dd HH:mm')
+        $old=$data | ConvertTo-Json -Depth 6 -Compress
+        [IO.File]::WriteAllText($path,$old)
+        $report=New-ProbeReport
+        Set-ClaudeProbeFindings $report $path
+        foreach($check in $report.checks[0..1]){
+            Assert-ProbeResult ($check.status -eq 'pass' -and $check.source -eq 'probe' -and
+                $check.automated -and $check.summary.Contains("上次实测 $stamp") -and
+                $check.evidence[0] -match '实测当时' -and $check.evidence[0] -notmatch '24 小时') "$days day old $($check.id) presented only as past evidence"
+        }
+        Assert-ProbeResult ([IO.File]::ReadAllText($path) -ceq $old) 'reuse never renews test time'
+        $report=New-ProbeReport
+        $report.checks[1].confirmationKey='e'*64
+        Set-ClaudeProbeFindings $report $path
+        Assert-ProbeResult (-not @($report.checks | Where-Object status -eq 'pass').Count) 'changed environment invalidates old web and DNS results'
+    }
+    [IO.File]::WriteAllText($path,$saved)
     $report=New-ProbeReport
     $report.checks[0].status='review'
     $report.checks[1].status='risk'
@@ -178,13 +198,18 @@ try{
         Assert-ProbeResult ($blocked -and [IO.File]::ReadAllText($path) -eq $saved) "key $i missing prevents save"
     }
     foreach($case in ([ordered]@{
-        'expired'={$data.utc=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-86400}
+        'zero timestamp'={$data.utc=0}
+        'negative timestamp'={$data.utc=-1}
         'future timestamp'={$data.utc=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+3600}
         'invalid timestamp'={$data.utc=@($data.utc)}
         'unsupported format'={$data.schema=100}
         'different profile'={$data.profile='d'*64}
         'failed trace'={$data.traceOk=$false}
         'mistyped trace result'={$data.traceOk='true'}
+        'incomplete DNS record'={$data.PSObject.Properties.Remove('dns')}
+        'conflicting failure reason'={$data.issue='baseline'}
+        'unsupported DNS status'={$data.dns='safe'}
+        'damaged binding'={$data.dnsKey+="`n"}
         'DNS success with web failure'={$data.web='review'}
         'invalid result'={$data.dns='safe';$data.web='safe'}
     }).GetEnumerator()){
@@ -194,7 +219,7 @@ try{
         $report=New-ProbeReport
         Set-ClaudeProbeFindings $report $path
         Assert-ProbeResult (-not @($report.checks | Where-Object status -eq 'pass').Count) "stored $($case.Key)"
-        if($case.Key -eq 'expired'){Assert-ProbeResult ($report.checks[0].summary -match '24 小时') 'expiry displayed'}
+        if($case.Key -eq 'future timestamp'){Assert-ProbeResult ($report.checks[0].summary -match '系统时间') 'future time explained'}
         if($case.Key -eq 'different profile'){Assert-ProbeResult ($report.checks[1].summary -match '不同') 'profile change displayed'}
     }
     foreach($bad in 'invalid',('['+$saved+']'),($saved+(' '*4097))){

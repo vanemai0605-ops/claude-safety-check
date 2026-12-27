@@ -157,9 +157,11 @@ function Set-ClaudeProbeFindings($Report,[string]$Path=(Get-ClaudeProbePath)) {
            ($r.schema -isnot [int] -and $r.schema -isnot [long])){return}
         if($r.schema -ne 1){return}
         $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-        $reason=if($r.profile -ne $Report.profileId){'原记录来自不同的浏览器配置，请重新实测。'}
+        # The record describes a past controlled outage, not a live connectivity
+        # check. Keep its original timestamp and require both environment keys.
+        $reason=if($r.profile -cnotmatch '\A[a-f0-9]{64}\z' -or $r.profile -cne $Report.profileId){'原记录来自不同的浏览器配置，请重新实测。'}
+            elseif($r.utc -le 0){'原记录缺少有效的实测时间，请重新实测。'}
             elseif($r.utc -gt $now){'原记录的时间比现在晚，请先核对系统时间。'}
-            elseif($r.utc -le ($now-86400)){'上次断线实测已满 24 小时，请重新实测。'}
         if($reason){
             foreach($item in $Report.checks){
                 if($item.id -in 'kill-switch','dns-disconnect-test' -and $item.status -eq 'unknown'){$item.summary=$reason}
@@ -167,14 +169,17 @@ function Set-ClaudeProbeFindings($Report,[string]$Path=(Get-ClaudeProbePath)) {
             return
         }
         $message=if($r.issue -is [string]){Get-ClaudeProbeIssueText $r.issue}else{''}
-        $stamp=[DateTimeOffset]::FromUnixTimeSeconds([long]$r.utc).ToLocalTime().ToString('MM-dd HH:mm')
+        $stamp=[DateTimeOffset]::FromUnixTimeSeconds([long]$r.utc).ToLocalTime().ToString('yyyy-MM-dd HH:mm')
         $webCheck=@($Report.checks|Where-Object id -eq 'kill-switch')
         $dnsCheck=@($Report.checks|Where-Object id -eq 'dns-disconnect-test')
         $pair=$webCheck.Count -eq 1 -and $dnsCheck.Count -eq 1 -and
             $r.webKey -is [string] -and $r.dnsKey -is [string] -and
-            $r.webKey -match '^[0-9a-f]{64}$' -and $r.dnsKey -match '^[0-9a-f]{64}$' -and
-            $r.webKey -eq $webCheck[0].confirmationKey -and $r.dnsKey -eq $dnsCheck[0].confirmationKey -and
+            $r.webKey -cmatch '\A[0-9a-f]{64}\z' -and $r.dnsKey -cmatch '\A[0-9a-f]{64}\z' -and
+            $r.webKey -ceq $webCheck[0].confirmationKey -and $r.dnsKey -ceq $dnsCheck[0].confirmationKey -and
             $webCheck[0].status -notin 'review','risk' -and $dnsCheck[0].status -notin 'review','risk'
+        $canPass=$pair -and $r.traceOk -is [bool] -and $r.traceOk -and $r.web -ceq 'pass' -and
+            $r.dns -is [string] -and $r.dns -cin 'pass','review','risk','unknown' -and
+            $r.issue -is [string] -and $r.issue.Length -eq 0
         foreach($check in $Report.checks){
             if($check.status -in 'risk','review' -or $check.id -notin 'kill-switch','dns-disconnect-test'){continue}
             if($check.confirmationKey -notmatch '\A[a-f0-9]{64}\z'){
@@ -186,15 +191,16 @@ function Set-ClaudeProbeFindings($Report,[string]$Path=(Get-ClaudeProbePath)) {
             $key=if($web){$r.webKey}else{$r.dnsKey}
             $status=if($web){$r.web}else{$r.dns}
             if($key -isnot [string] -or $check.confirmationKey -ne $key -or $status -isnot [string] -or $status -notin 'pass','risk','review','unknown'){continue}
-            if($status -eq 'pass' -and (-not $pair -or $r.traceOk -isnot [bool] -or -not $r.traceOk -or $r.web -ne 'pass')){continue}
+            if($status -eq 'pass' -and -not $canPass){continue}
             $check.status=$status; $check.automated=$true; $check.source='probe'
-            $check.summary=if($status -eq 'unknown' -and $message){"$stamp $message"}
-                elseif($status -eq 'unknown'){"$stamp 测试未完成或证据不足，请重新测试。"}
-                elseif($status -ne 'pass'){"$stamp 测试时观察到异常，请先核对连接和解析记录。"}
-                elseif($web){"$stamp 临时 Firefox 断开后网页失败，重连后恢复，未观察到对外发送。"}
-                else{"$stamp Windows DNS 跟踪未见测试域名，不能代表代理上游解析路径。"}
-            $check.evidence=if($status -eq 'unknown'){@('本轮证据不足，未计为通过。')}else{@('按专用配置生成的独立测试窗口，24 小时内有效。')}
-            $check.remediation='更改节点、代理模式或浏览器后请重新测试。'
+            $result=if($status -eq 'unknown' -and $message){$message}
+                elseif($status -eq 'unknown'){'测试未完成或证据不足，请重新测试。'}
+                elseif($status -ne 'pass'){'测试时观察到异常，请先核对连接和解析记录。'}
+                elseif($web){'临时 Firefox 断开后打不开测试页，重连后恢复，未观察到对外发送。'}
+                else{'Windows DNS 跟踪未见测试域名，不能代表代理上游解析路径。'}
+            $check.summary="上次实测 $stamp · $result"
+            $check.evidence=@('仅反映实测当时的环境和结果，不能保证当前断线保护有效。')
+            $check.remediation='更改节点、代理模式、浏览器或网络环境后请重新实测。'
         }
     }catch{return}
 }

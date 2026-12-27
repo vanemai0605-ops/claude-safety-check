@@ -34,7 +34,9 @@ function Get-LampStatus($items){
 }
 
 function Get-ClaudeConfirmationLifetime($check){
-    if($check.id -in 'dns-disconnect-test','kill-switch','public-egress','external-link-test','upstream-loss-test'){return 86400}
+    # This is a dated historical observation, valid only for the same bound environment.
+    if($check.id -eq 'upstream-loss-test'){return [long]::MaxValue}
+    if($check.id -in 'dns-disconnect-test','kill-switch','public-egress','external-link-test'){return 86400}
     return 2592000
 }
 
@@ -122,13 +124,30 @@ function Add-ClaudeLampHistory {
     return $true
 }
 
+function Get-ClaudeScheduledAudit {
+    param([double]$Now,[double]$LocalAt,[double]$DeepAt,[bool]$Enabled,
+          [bool]$Busy,[bool]$Testing,[bool]$Simple,[bool]$Deep)
+    if(-not $Enabled -or $Busy -or $Testing){return 'wait'}
+    if($Deep -and $Now -ge $DeepAt){return 'deep'}
+    if($Now -lt $LocalAt){return 'wait'}
+    if($Simple -and -not $Deep){return 'simple'}
+    return 'local'
+}
+
+function New-ClaudeLightPreferences {
+    return @{compact=$false;chatOnly=$false;history=@();left=$null;top=$null
+        autoRefresh=$true;deepEvery5Minutes=$false;expectedCountry='US'}
+}
+
 function Read-ClaudeLightPreferences([string]$Path){
-    $ui=@{compact=$false;chatOnly=$false;history=@();left=$null;top=$null}
+    $ui=New-ClaudeLightPreferences
     if(-not [IO.File]::Exists($Path)){return $ui}
     try{
         $file=Get-Item -LiteralPath $Path -Force -ErrorAction Stop
         if($file.Length -gt 16384 -or $file.Attributes -band [IO.FileAttributes]::ReparsePoint){return $ui}
-        $data=[IO.File]::ReadAllText($Path) | ConvertFrom-Json -ErrorAction Stop
+        $raw=[IO.File]::ReadAllText($Path)
+        if(-not $raw.TrimStart().StartsWith('{')){return $ui}
+        $data=ConvertFrom-Json -InputObject $raw -ErrorAction Stop
         if($data.chatOnly -is [bool]){$ui.chatOnly=$data.chatOnly}
         if($data.compact -is [bool]){$ui.compact=$data.compact}
         foreach($coord in 'left','top'){
@@ -139,6 +158,14 @@ function Read-ClaudeLightPreferences([string]$Path){
                 [long]$row.utc -gt 0 -and [long]$row.utc -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()){
                 $ui.history+=@{utc=[long]$row.utc;lamps=$row.lamps}
             }
+        }
+        if($data.autoRefresh -is [bool]){$ui.autoRefresh=$data.autoRefresh}
+        if($data.expectedCountry -is [string] -and $data.expectedCountry -cmatch '\A(?:[A-Z]{2})?\z'){
+            $ui.expectedCountry=$data.expectedCountry
+        }
+        # A legacy preference or a string such as "true" must never enable network access.
+        if($data.deepEvery5Minutes -is [bool] -and $data.autoRefresh -is [bool]){
+            $ui.deepEvery5Minutes=$data.deepEvery5Minutes
         }
     }catch{}
     return $ui
